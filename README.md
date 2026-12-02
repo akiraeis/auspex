@@ -2,7 +2,10 @@
 
 An agent-based simulation of urban starlings! Each bird senses environmental fields, carries an internal state, and moves through a daily cycle of foraging, transit, murmuration, and roosting. A web viewer displays each bird's affective state through its color, feathers, and generative birdsong.
 
-Portfolio page: https://www.akiraeisenbeiss.com/portfolio/public/p_birds/
+## Links
+[Auspex info page](https://akiraeisenbeiss.com/p_birds/)
+
+[Plumage info page](https://akiraeisenbeiss.com/p_feathers/)
 
 ## Quick start
 
