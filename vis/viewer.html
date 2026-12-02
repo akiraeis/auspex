@@ -1,0 +1,2208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Bird Watching</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; overflow: hidden; }
+  canvas { display: block; }
+  #hud {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    font: 10px monospace;
+    color: #555;
+    background: none;
+    padding: 0;
+  }
+  #hud .v { color: #ddd; }
+  #controls {
+    position: fixed; bottom: 12px; left: 12px;
+    display: flex; align-items: center; gap: 10px;
+    font: 11px sans-serif; color: #999;
+    background: none; padding: 6px 12px;
+  }
+  #controls button {
+    background: #333; border: none; color: #aaa;
+    padding: 3px 8px; cursor: pointer;
+    font: inherit;
+  }
+  #controls button:hover { color: #fff; }
+  #timeline { width: 280px; }
+  #keys {
+    position: fixed; bottom: 12px; right: 12px;
+    font: 10px sans-serif; color: #333;
+    text-align: right; line-height: 1.5;
+  }
+  #color-btns {
+    position: fixed; top: 12px; right: 12px;
+    display: flex; gap: 2px;
+  }
+  #color-btns button {
+    background: #222; border: none; color: #555;
+    padding: 2px 6px; cursor: pointer;
+    font: 10px sans-serif;
+  }
+  #color-btns button.on { color: #fff; }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  frame <span class="v" id="h-frame">0</span> / <span class="v" id="h-total">0</span> · <span class="v" id="h-tod">--:--</span><br>
+  birds <span class="v" id="h-birds">0</span><br>
+  <!-- pol <span class="v" id="h-pol">-</span> -->
+  <!-- energy <span class="v" id="h-energy">-</span> -->
+  cam <span class="v" id="h-cam">-</span>
+</div>
+
+<div id="color-btns">
+  <button id="btn-rim">state rim: off</button>
+  <button id="btn-fields">fields</button>
+  <button id="btn-camera">camera</button>
+</div>
+
+<div id="controls">
+  <button id="btn-play">pause</button>
+  <input type="range" id="timeline" min="0" max="100" value="0">
+  <span id="spd">1x</span>
+  <button id="btn-slow">-</button>
+  <button id="btn-fast">+</button>
+</div>
+
+<div id="keys">
+  WASD move · QE up/down · PL;' look <br>
+  Lshift move speed · C toggle slow/fast · Rshift = slow look <br>
+  space play/pause · [ ] step frames<br>
+  F follow nearest bird · esc stop follow<br>
+  B detailed buildings overlay
+</div>
+
+<script src="three.min.js"></script>
+<script src="GLTFLoader.js"></script>
+<script src="tone.min.js"></script>
+<script src="bird_sound.js"></script>
+<script>
+// data comes from export_web.py
+// if empty, show error
+/*__SIM_DATA_PLACEHOLDER__*/
+if (typeof SIM_DATA === 'undefined') {
+  document.body.innerHTML = '<div style="color:#666;font:16px monospace;padding:40px">' +
+    'No data embedded. Run:<br><br>' +
+    '<span style="color:#ddd">python3 scripts/export_web.py data/runs/latest.npz</span>' +
+    '</div>';
+  throw new Error('No data');
+}
+const texLoader = new THREE.TextureLoader();
+// PER-BIRD MARK ATLAS (from bake_atlas.py via export_web.py)
+// one voronoi tile per bird, packed in a grid
+// each tile is stored with a small wrapped border so bilinear filtering at tile edges reads the tile's own opposite edge instead of the neighboring bird's tile
+// the shader wraps with fract() and samples only the inner region
+const HAS_MARK_ATLAS = (typeof MARK_ATLAS_B64 !== 'undefined') && MARK_ATLAS_B64 &&
+                       (typeof MARK_ATLAS_META !== 'undefined') && MARK_ATLAS_META;
+// FEATHER MODE (export_web.MARK_MODE = 'feather') RGBA atlas of feather geometry (tone, t, |s|, shadow), all color is done in the shader
+const FEATHER_MODE = HAS_MARK_ATLAS && MARK_ATLAS_META.mode === 'feather';
+let markAtlasTex = null;
+if (FEATHER_MODE) {
+  // decoded with createImageBitmap(premultiplyAlpha: 'none') because the alpha channel is actually being used to store shadow data, not opacity
+  // a normal image loading may premultiply RGB by alpha, which would destroy tone/t/|s| wherever shadow is near 0
+  markAtlasTex = new THREE.Texture();
+  markAtlasTex.flipY = false; // keep PNG row order i.e. v grows down the image (Three.js sometimes flips textures, disable that behavior)
+  markAtlasTex.generateMipmaps = false; // disable mimpaps bc mips would blend neighboring tiles together
+  markAtlasTex.minFilter = THREE.LinearFilter;
+  markAtlasTex.magFilter = THREE.LinearFilter;
+  markAtlasTex.wrapS = THREE.ClampToEdgeWrapping; // wrapping is done in-shader per tile
+  markAtlasTex.wrapT = THREE.ClampToEdgeWrapping;
+  markAtlasTex.premultiplyAlpha = false;
+  const _atlasBin = atob(MARK_ATLAS_B64.split(',')[1]);
+  const _atlasBytes = new Uint8Array(_atlasBin.length);
+  for (let i = 0; i < _atlasBin.length; i++) _atlasBytes[i] = _atlasBin.charCodeAt(i);
+  createImageBitmap(new Blob([_atlasBytes], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+    .then(function (bmp) {
+      markAtlasTex.image = bmp;
+      markAtlasTex.needsUpdate = true;
+      console.log('feather atlas loaded OK (' + MARK_ATLAS_META.n + ' birds)');
+    })
+    .catch(function (err) { console.error('feather atlas FAILED to load', err); });
+} else if (HAS_MARK_ATLAS) {
+  markAtlasTex = texLoader.load(
+    MARK_ATLAS_B64,
+    function () { console.log('mark atlas loaded OK (' + MARK_ATLAS_META.n + ' birds)'); },
+    undefined,
+    function (err) { console.error('mark atlas FAILED to load', err); }
+  );
+  markAtlasTex.flipY = false; // keep PNG row order i.e. v grows down the image
+  markAtlasTex.generateMipmaps = false; // mips would blend neighboring tiles together
+  markAtlasTex.minFilter = THREE.LinearFilter; // smooth
+  markAtlasTex.magFilter = THREE.LinearFilter;
+  markAtlasTex.wrapS = THREE.ClampToEdgeWrapping; // wrapping is done in-shader per tile
+  markAtlasTex.wrapT = THREE.ClampToEdgeWrapping;
+}
+
+// STATE
+const D = SIM_DATA;
+let frame = 0, playing = true, speed = 1, colorMode = 'state';
+let lastT = 0, accum = 0;
+
+let shiftSlow = false; // for slow camera movement
+let rimOn = false; // state rim overlay toggle
+function wrapDeg(d) { return ((d % 360) + 540) % 360 - 180; }
+let followBird = -1; // index of bird being followed, -1 = none
+let followR = 5.4, followTheta = 68 * Math.PI / 180, followPhi = 0; // bird-relative spherical: r, φ (azimuthal, 0=behind bird), θ (polar from up)
+let followOffset = new THREE.Vector3(); // computed each frame from spherical + bird heading
+
+// KEY PRESS TRACKING
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  if (e.code === 'BracketRight') stepFrame(1);
+  if (e.code === 'BracketLeft') stepFrame(-1);
+  if (e.code === 'KeyC') { shiftSlow = !shiftSlow; }
+  if (e.code === 'KeyF') { pickNearestBird(); }
+  if (e.code === 'Escape') { followBird = -1; }
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// RENDERER
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setClearColor(0x4a6080);
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// SCENE
+const scene = new THREE.Scene();
+
+// CAMERA
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 3000);
+camera.rotation.order = 'YXZ'; // so yaw and pitch work independently
+camera.position.set(0, 40, -80);
+camera.lookAt(0, 20, 0);
+
+// basic lighting
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.7);
+dirLight.position.set(40, 80, -30);
+scene.add(dirLight);
+
+// roost regions and foraging sites (draped onto geometry via heightmap if available)
+const allSites = [
+  ...((D.world && D.world.roosts) || []).map(s => ({...s, _color: 0xff6644, _wire: 0xff4422})),
+  ...((D.world && D.world.forage_sites) || []).map(s => ({...s, _color: 0x44bb44, _wire: 0x22aa22})),
+];
+for (const r of allSites) {
+  const c = r.center;
+  let mesh, wire;
+
+  if (r.heightmap && r.heightmap.length > 1) {
+    // draped site = grid mesh with per-vertex height from heightmap
+    const res = r.heightmap.length;
+    const geo = new THREE.PlaneGeometry(r.size[0], r.size[1], res - 1, res - 1);
+    const posAttr = geo.attributes.position;
+
+    // PlaneGeometry vertices are in local XY, we set Z from heightmap
+    // vertex order: row-major, (res) columns x (res) rows
+    for (let vi = 0; vi < res; vi++) {
+      for (let ui = 0; ui < res; ui++) {
+        const idx = vi * res + ui;
+        if (idx < posAttr.count) {
+          // heightmap[ui][vi] is world z, convert to offset from roost center z
+          posAttr.setZ(idx, r.heightmap[ui][vi] - c[2] + 0.01); // 1cm above surface to prevent clipping (visual issue)
+        }
+      }
+    }
+    posAttr.needsUpdate = true;
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshBasicMaterial({
+      color: r._color, transparent: true, opacity: 0.25, side: THREE.DoubleSide,
+    });
+    mesh = new THREE.Mesh(geo, mat);
+    // position at roost center, sim coords (x, z_up, y)
+    mesh.position.set(c[0], c[2], c[1]);
+
+    // orient the plane to match roost forward/normal
+    const normal = new THREE.Vector3(r.normal[0], r.normal[2], r.normal[1]);
+    const forward = new THREE.Vector3(r.forward[0], r.forward[2], r.forward[1]);
+    const side = new THREE.Vector3().crossVectors(normal, forward).normalize();
+    forward.crossVectors(side, normal).normalize();
+    const rotMat = new THREE.Matrix4().makeBasis(forward, side, normal);
+    mesh.setRotationFromMatrix(rotMat);
+
+    scene.add(mesh);
+
+    wire = new THREE.Mesh(geo.clone(), new THREE.MeshBasicMaterial({
+      color: r._wire, wireframe: true,
+    }));
+    wire.position.copy(mesh.position);
+    wire.rotation.copy(mesh.rotation);
+    scene.add(wire);
+
+  } else {
+    // fallback = flat plane (no heightmap data)
+    const geo = new THREE.PlaneGeometry(r.size[0], r.size[1]);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xff6644, transparent: true, opacity: 0.25, side: THREE.DoubleSide,
+    });
+    mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(c[0], c[2], c[1]);
+
+    const normal = new THREE.Vector3(r.normal[0], r.normal[2], r.normal[1]);
+    const forward = new THREE.Vector3(r.forward[0], r.forward[2], r.forward[1]);
+    const side = new THREE.Vector3().crossVectors(normal, forward).normalize();
+    forward.crossVectors(side, normal).normalize();
+    const rotMat = new THREE.Matrix4().makeBasis(forward, side, normal);
+    mesh.setRotationFromMatrix(rotMat);
+
+    scene.add(mesh);
+
+    wire = new THREE.Mesh(geo.clone(), new THREE.MeshBasicMaterial({
+      color: r._wire, wireframe: true,
+    }));
+    wire.position.copy(mesh.position);
+    wire.rotation.copy(mesh.rotation);
+    scene.add(wire);
+  }
+}
+
+// FOOD FIELD HEATMAP (animated overlays on forage sites, draped onto geometry)
+var foodMeshes = [];
+if (D.world && D.world.forage_sites) {
+  D.world.forage_sites.forEach(function(site, si) {
+    if (!site.food_anim || site.food_anim.length === 0) { foodMeshes.push(null); return; }
+    var res = site.food_res || 32;
+    var canvas = document.createElement('canvas');
+    canvas.width = res; canvas.height = res;
+    var ctx = canvas.getContext('2d');
+    var tex = new THREE.CanvasTexture(canvas);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+
+    var c = site.center;
+    var hasDrape = site.heightmap && site.heightmap.length > 1;
+    var geo;
+
+    if (hasDrape) {
+      // draped = per-vertex height from heightmap, same logic as allSites rendering
+      var hres = site.heightmap.length;
+      geo = new THREE.PlaneGeometry(site.size[0], site.size[1], hres - 1, hres - 1);
+      var posAttr = geo.attributes.position;
+      for (var vi = 0; vi < hres; vi++) {
+        for (var ui = 0; ui < hres; ui++) {
+          var pidx = vi * hres + ui;
+          if (pidx < posAttr.count) {
+            posAttr.setZ(pidx, site.heightmap[ui][vi] - c[2] + 0.05); // 5cm above surface
+          }
+        }
+      }
+      posAttr.needsUpdate = true;
+      geo.computeVertexNormals();
+    } else {
+      geo = new THREE.PlaneGeometry(site.size[0], site.size[1]);
+    }
+
+    var mat = new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false
+    });
+    var mesh = new THREE.Mesh(geo, mat);
+    // draped = height offset is baked into vertex Z, flat = offset via position
+    mesh.position.set(c[0], c[2] + (hasDrape ? 0 : 0.05), c[1]);
+
+    var normal = new THREE.Vector3(site.normal[0], site.normal[2], site.normal[1]);
+    var forward = new THREE.Vector3(site.forward[0], site.forward[2], site.forward[1]);
+    var sv = new THREE.Vector3().crossVectors(normal, forward).normalize();
+    forward.crossVectors(sv, normal).normalize();
+    var rm4 = new THREE.Matrix4().makeBasis(forward, sv, normal);
+    mesh.setRotationFromMatrix(rm4);
+
+    scene.add(mesh);
+    foodMeshes.push({ mesh: mesh, canvas: canvas, ctx: ctx, tex: tex,
+                      anim: site.food_anim, res: res, stride: site.food_stride || 1,
+                      lastFrame: -1 });
+  });
+}
+
+function updateFoodTextures(fi) {
+  for (var m = 0; m < foodMeshes.length; m++) {
+    var fm = foodMeshes[m];
+    if (!fm) continue;
+    var foodFrame = Math.min(Math.floor(fi / fm.stride), fm.anim.length - 1);
+    if (foodFrame === fm.lastFrame) continue;
+    fm.lastFrame = foodFrame;
+    var fdata = fm.anim[foodFrame];
+    var fres = fm.res;
+    var imgData = fm.ctx.createImageData(fres, fres);
+    for (var i = 0; i < fres * fres; i++) {
+      var val = fdata[i] / 255.0;
+      var idx = i * 4;
+      imgData.data[idx]     = Math.floor(30 + val * 50);
+      imgData.data[idx + 1] = Math.floor(60 + val * 180);
+      imgData.data[idx + 2] = Math.floor(15 + val * 20);
+      imgData.data[idx + 3] = Math.floor(val * 220);
+    }
+    fm.ctx.putImageData(imgData, 0, 0);
+    fm.tex.needsUpdate = true;
+  }
+}
+
+// buildings from SCALED geometry (actual 3D voxels)
+let voxelBuildings = null; // handle for the B-key toggle
+let detailBuildings = null; // detailed GLB model, loaded further down
+console.log('BUILDINGS:', D.buildings);
+console.log('BUILDING COUNT:', D.buildings && D.buildings.count);
+console.log('SCENE BEFORE BUILDINGS:', scene.children.length);
+if (D.buildings && D.buildings.count > 0) {
+  var cs = D.buildings.cs;
+  var csz = D.buildings.cs_z || cs;
+  var bOrigin = D.buildings.origin || [-512, -512, 0]; // from config.scaled_grid_origin via export_web
+  var offsetX = bOrigin[0];
+  var offsetZ = bOrigin[1];  // sim Y -> three Z
+  var vx = D.buildings.voxels[0];  // x indices
+  var vy = D.buildings.voxels[1];  // y indices
+  var vz = D.buildings.voxels[2];  // z indices
+  var count = D.buildings.count;
+  var bGeo = new THREE.BoxGeometry(cs, csz, cs);
+  var bMat = new THREE.MeshLambertMaterial({ color: 0x667788, transparent: true, opacity: 0.7 });
+  var bMesh = new THREE.InstancedMesh(bGeo, bMat, count);
+  var _m = new THREE.Object3D();
+  for (var i = 0; i < count; i++) {
+    // sim (x,y,z) -> three (x, z_up, y)
+    _m.position.set(
+      vx[i] * cs + offsetX + cs / 2,
+      vz[i] * csz + csz / 2,
+      vy[i] * cs + offsetZ + cs / 2
+    );
+    _m.scale.set(1, 1, 1);
+    _m.updateMatrix();
+    bMesh.setMatrixAt(i, _m.matrix);
+  }
+  bMesh.instanceMatrix.needsUpdate = true;
+  scene.add(bMesh);
+  voxelBuildings = bMesh;
+}
+
+// environmental features (roads, factories, etc)
+if (D.world) {
+  const L = D.world;
+
+  // roads
+  if (L.roads) {
+    for (const road of L.roads) {
+      const r = new THREE.Mesh(
+        new THREE.PlaneGeometry(400, 8),
+        new THREE.MeshBasicMaterial({ color: 0x553333, transparent: true, opacity: 0.5 })
+      );
+      r.rotation.x = -Math.PI / 2;
+      r.position.set(0, 0.2, road.y);
+      scene.add(r);
+
+      const h = new THREE.Mesh(
+        new THREE.PlaneGeometry(400, 60),
+        new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: 0.06 })
+      );
+      h.rotation.x = -Math.PI / 2;
+      h.position.set(0, 1, road.y);
+      scene.add(h);
+    }
+  }
+
+  // point sources
+  if (L.point_sources) {
+    for (const src of L.point_sources) {
+      const color = src.type === 'pollution' ? 0x886633 : 0x888833;
+      const hazeColor = src.type === 'pollution' ? 0xff6633 : 0xffff33;
+
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1), // small cube
+        new THREE.MeshBasicMaterial({ color: hazeColor }) // solid + brighter haze color so it's easy to spot
+      );
+      box.position.set(src.pos[0], src.pos[2], src.pos[1]); // sim (x,y,z) -> three (x,z,y), height at the source's z
+      scene.add(box);
+
+      const haze = new THREE.Mesh(
+        new THREE.CircleGeometry(src.decay, 16),
+        new THREE.MeshBasicMaterial({ color: hazeColor, transparent: true, opacity: 0.06 })
+      );
+      haze.rotation.x = -Math.PI / 2;
+      haze.position.set(src.pos[0], 0.5, src.pos[1]);
+      scene.add(haze);
+    }
+  }
+}
+
+// predator marker
+const predator = new THREE.Mesh(
+  new THREE.SphereGeometry(2, 6, 6),
+  new THREE.MeshBasicMaterial({ color: 0xff0000 })
+);
+predator.visible = false;
+scene.add(predator);
+
+// ---
+// BIRDS (instanced, loaded from Blender GLB model)
+// vertex colors painted in Blender encode which part is which:
+//   R channel = left wing weight (0 at body, 0.25/0.50/0.75/1.0 shoulder to tip)
+//   G channel = right wing weight (same gradient as left wing)
+//   B channel = head weight (1.0 on head vertices, 0 elsewhere)
+// the shader uses these to animate flapping, folding, and nystagmus
+const N_BIRDS = D.n_birds;
+
+// per-bird atlas tile origin in atlas UV space, packed into instanceColor.gb
+// NOTE: (instanceColor.g/.b were unused, only .r carries the Oklab L
+// so this costs no new attribute slot, which matters since the geometry is already attribute-heavy)
+const tileOrigin = new Float32Array(N_BIRDS * 2);
+if (HAS_MARK_ATLAS) {
+  const _stored = MARK_ATLAS_META.tile + 2 * MARK_ATLAS_META.pad;
+  for (let i = 0; i < N_BIRDS; i++) {
+    const tileIdx = MARK_ATLAS_META.tile_of ? MARK_ATLAS_META.tile_of[i] : i; // in feather mode, multiple birds can share the same atlas tile (variant)
+    const col = tileIdx % MARK_ATLAS_META.cols;
+    const row = Math.floor(tileIdx / MARK_ATLAS_META.cols);
+    tileOrigin[i * 2]     = col * _stored / MARK_ATLAS_META.w;
+    tileOrigin[i * 2 + 1] = row * _stored / MARK_ATLAS_META.h;
+  }
+}
+
+// these are set inside loadBirdModel(function(gltf), referenced by setFrame and animate
+let birds = null;
+let birdGeo = null;
+let birdMat = null;
+let stateDataArr = null;
+let colorArr = null;
+let flapOffsetArr = null;
+let rimColorArr = null;
+let extraArr = null;
+
+// track last heading per bird so roosted birds keep their landing orientation
+const lastHeadings = new Array(N_BIRDS);
+for (let i = 0; i < N_BIRDS; i++) lastHeadings[i] = { x: 0, y: 0, z: -1 };
+
+const loader = new THREE.GLTFLoader();
+
+// detailed South Kensington model: orientation (edit if it looks wrong)
+const DETAIL_UP = 'auto'; // 'auto' | 'y' | 'z' (which model axis is height)
+const DETAIL_YAW = 0; // 0 / 90 / 180 / 270 degrees about vertical (fixes a rotated city)
+const DETAIL_MIRROR = false; // mirror east-west if the map comes out flipped
+const DETAIL_SCALE = 1.0; // model is already in meters
+const DETAIL_OFFSET = [0, 0, 0]; // [x, up, z] nudge in meters if it needs shifting
+
+function loadDetailModel() {
+  if (typeof DETAIL_MODEL_B64 === 'undefined' || !DETAIL_MODEL_B64) return;
+  const bin = atob(DETAIL_MODEL_B64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  loader.parse(bytes.buffer, '', function (gltf) {
+    const model = gltf.scene;
+
+    let box = new THREE.Box3().setFromObject(model);
+    const size = new THREE.Vector3(); box.getSize(size);
+    console.log('[detail] raw bbox (model axes):',
+                size.x.toFixed(1), size.y.toFixed(1), size.z.toFixed(1));
+
+    // three.js is Y-up, if the shortest extent is Z, it's a Z-up export lying on its side -> stand it upright
+    let up = DETAIL_UP;
+    if (up === 'auto') up = (size.z < size.y && size.z < size.x) ? 'z' : 'y';
+    if (up === 'z') model.rotateX(-Math.PI / 2);
+
+    if (DETAIL_YAW)    model.rotateY(DETAIL_YAW * Math.PI / 180);
+    if (DETAIL_MIRROR) model.scale.x *= -1;
+    model.scale.multiplyScalar(DETAIL_SCALE);
+    model.updateMatrixWorld(true);
+
+    // trust model (0,0) = area center (same as the converter's RECENTER='origin')
+    // only drop it vertically so its ground sits at y=0, matching the voxel grid
+    box = new THREE.Box3().setFromObject(model);
+    model.position.x += DETAIL_OFFSET[0];
+    model.position.z += DETAIL_OFFSET[2];
+    model.position.y += DETAIL_OFFSET[1] - box.min.y;
+
+    scene.add(model);
+    detailBuildings = model;
+    detailBuildings.visible = false; // start on the voxel boxes, press B for the detailed model
+    console.log('[detail] loaded. Press B to cycle');
+  });
+}
+loadDetailModel();
+
+// B switches between the detailed model and the voxel boxes — never both, never neither
+let showingDetail = false;
+window.addEventListener('keydown', function (e) {
+  if (e.code !== 'KeyB') return;
+  if (!detailBuildings) return; // nothing to switch to without a detailed model
+  showingDetail = !showingDetail;
+  detailBuildings.visible = showingDetail;
+  if (voxelBuildings) voxelBuildings.visible = !showingDetail;
+});
+
+// decode base64-embedded GLB to ArrayBuffer
+function loadBirdModel(callback) {
+  if (typeof BIRD_MODEL_B64 === 'undefined' || !BIRD_MODEL_B64) {
+    console.error('No bird model embedded. Add bird.glb to vis/ and re-run export_web.py');
+    return;
+  }
+  const binary = atob(BIRD_MODEL_B64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  loader.parse(bytes.buffer, '', callback);
+}
+
+// pre-declare objects used by setFrame (must exist before any callback fires)
+const _obj = new THREE.Object3D();
+const _fwd = new THREE.Vector3();
+const _fwd2 = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const _rotMat = new THREE.Matrix4();
+const _bankQuat = new THREE.Quaternion();
+const _scaleOne = new THREE.Vector3(1, 1, 1);
+const _flareQuat = new THREE.Quaternion();
+const _tmpQuat = new THREE.Quaternion();
+const smoothedBank = new Float32Array(D.n_birds); // visual-only bank smoothing
+let lastBankFrame = -1; // last frame bank smoothing was updated (prevents multiple updates when redrawing the same frame)
+
+loadBirdModel(function(gltf) {
+
+  // extract the first mesh from the loaded scene
+  let loadedGeo = null;
+  gltf.scene.traverse(function(child) {
+    if (child.isMesh && !loadedGeo) {
+      loadedGeo = child.geometry;
+    }
+  });
+
+  if (!loadedGeo) {
+    console.error('No mesh found in bird.glb');
+    return;
+  }
+
+  birdGeo = loadedGeo;
+
+  // auto-scale model to starling size (roughly 0.2m body length) TODO: investigate this further
+  birdGeo.computeBoundingBox();
+  const bbox = birdGeo.boundingBox;
+  const modelSize = Math.max(
+    bbox.max.x - bbox.min.x,
+    bbox.max.y - bbox.min.y,
+    bbox.max.z - bbox.min.z
+  );
+  // const targetSize = 0.2; // 20cm starling
+  const targetSize = 0.4; // 2x scale for visibility, since before they were a bit hard to see
+  const birdScale = targetSize / modelSize;
+  birdGeo.scale(birdScale, birdScale, birdScale);
+  birdGeo.computeBoundingBox();
+  const wingSpan = (birdGeo.boundingBox.max.x - birdGeo.boundingBox.min.x) / 2;
+  // birdGeo.rotateX(Math.PI); // flip right-side up
+  birdGeo.rotateY(Math.PI); // face forward
+  
+  // extract vertex colors and convert to wing/head weights
+  // Blender exports vertex colors as a 'color' attribute (vec4 RGBA, float) or '_color' or 'color_0' depending on version, so try all names
+  const nVerts = birdGeo.attributes.position.count;
+  const wingWeights = new Float32Array(nVerts);
+  const headWeights = new Float32Array(nVerts);
+  const visBeakData = new Float32Array(nVerts); // 0=always, 1=spread wing, 2=tucked wing, 3=legs, 4=lower beak
+
+  // find the color attribute e.g. 'color', '_color', 'color_0', 'COLOR_0'
+  let vcAttr = null;
+  let neckPivot = new THREE.Vector3(0, 0, 0);
+  let headCount = 0;
+  for (const name of ['color', '_color', 'color_0', 'COLOR_0']) {
+    if (birdGeo.attributes[name]) {
+      vcAttr = birdGeo.attributes[name];
+      console.log('Using color attribute: ' + name + ' (itemSize=' + vcAttr.itemSize + ')');
+      break;
+    }
+  }
+
+  if (vcAttr) {
+    // read raw array values directly to bypass any getX/getY/getZ issues from Three.js
+    const arr = vcAttr.array;
+    const stride = vcAttr.itemSize; // 3 for RGB, 4 for RGBA
+
+    // detect normalization = find actual max across all verts to see how colors are represented
+    let maxVal = 0;
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] > maxVal) maxVal = arr[i];
+    }
+    // Uint16Array: values are 0-65535 normalized (65535 = 1.0) but alpha is always 65535, so use 65535 as the divisor (instead of maxVal)
+    const colorScale = (arr instanceof Uint16Array) ? 1.0 / 65535.0 : (maxVal > 1.5 ? 1.0 / maxVal : 1.0);
+    console.log('Color max: ' + maxVal.toFixed(4) + ', scale: ' + colorScale.toFixed(6));
+
+    // // per-region counters to confirm the paint decoded correctly
+    // let nLF=0, nLR=0, nRF=0, nRR=0, nHead=0, nBeak=0, nTail=0, nBody=0;
+    // let nTucked=0, nLeg=0, nLowerBeak=0, nUnknown=0;
+
+    for (let i = 0; i < nVerts; i++) {
+      const base = i * stride;
+      const r = arr[base + 0] * colorScale;
+      const g = arr[base + 1] * colorScale;
+      const b = arr[base + 2] * colorScale;
+
+      // decode 8 painted regions by exact RGB signature:
+      //   left wing feather  (1.0, 0,   0)    left wing frame  (0.5, 0,   0)
+      //   right wing feather (0,   1.0, 0)    right wing frame (0,   0.5, 0)
+      //   head               (0,   0,   1.0)  beak             (0,   0,   0.5)
+      //   tail feather       (0.5, 0,   0.5)  body             (0,   0,   0)
+      // exported values: painted 0.5 -> 0.216 (sRGB→linear), 1.0 stays 1.0, 0 stays 0.
+      // bands: LOW < 0.12 (black/body), MID 0.12–0.6 (~0.216 = frame/beak/tail), HIGH > 0.6 (feather/head)
+      const rHi = r > 0.6, rMid = r > 0.12 && r <= 0.6, rLo = r <= 0.12;
+      const gHi = g > 0.6, gMid = g > 0.12 && g <= 0.6, gLo = g <= 0.12;
+      const bHi = b > 0.6, bMid = b > 0.12 && b <= 0.6, bLo = b <= 0.12;
+
+      // tail feather (0.5,0,0.5)->(0.216,0,0.216): R mid AND B mid, no G
+      const isTail   = rMid && bMid && gLo;
+      // left wing feather (1,0,0): R high, no G/B ; frame (0.5,0,0)->(0.216,0,0): R mid
+      const isLeftF  = rHi && gLo && bLo;
+      const isLeftR  = rMid && gLo && bLo && !isTail;
+      // right wing feather/frame: G high / G mid
+      const isRightF = gHi && rLo && bLo;
+      const isRightR = gMid && rLo && bLo;
+      // head (0,0,1): B high ; beak (0,0,0.5)->(0,0,0.216): B mid
+      const isHead   = bHi && rLo && gLo;
+      const isBeak   = bMid && rLo && gLo && !isTail;
+      // body (0,0,0): everything low
+      const isBody   = rLo && gLo && bLo;
+
+      const isLeft  = isLeftF || isLeftR;
+      const isRight = isRightF || isRightR;
+
+      // new visibility groups (decoded from vertex paint)
+      const isTucked    = rHi && gMid && bLo;  // tucked wings (both) (1.0, 0.5, 0)
+      const isLeg       = rHi && gHi && bLo;   // legs                (1.0, 1.0, 0)
+      const isLowerBeak = rLo && gMid && bMid; // lower beak          (0, 0.5, 0.5)
+
+      // ANIMATION WEIGHTS: sign = left(+)/right(-); frame and feather both flap
+      if (isLeft)       wingWeights[i] =  1.0;
+      else if (isRight) wingWeights[i] = -1.0;
+      else              wingWeights[i] = 0;
+
+      // HEAD NYSTAGMUS mask: head + upper/lower beak move together
+      headWeights[i] = (isHead || isBeak || isLowerBeak) ? 1.0 : 0.0;
+
+      // visibility + beak opening packed into one float
+      // 0=always visible, 1=spread wing, 2=tucked wing, 3=legs, 4=lower beak, 5=upper beak, 6=tail
+      // NOTE: 5 and 6 are always visible (like 0), but marked since in feather shader, the upper beak should be untextued and tail should be textured
+      // (packed here because the geometry is already at the 16 vertex-attribute limit, so a new attribute is not possible)
+      if (isLeft || isRight) visBeakData[i] = 1.0;
+      else if (isTucked) visBeakData[i] = 2.0;
+      else if (isLeg) visBeakData[i] = 3.0;
+      else if (isLowerBeak) visBeakData[i] = 4.0;
+      else if (isBeak) visBeakData[i] = 5.0;
+      else if (isTail) visBeakData[i] = 6.0;
+      else visBeakData[i] = 0.0;
+
+      // // REGION COUNTING
+      // // count original regions
+      // if (isLeftF) nLF++; else if (isLeftR) nLR++;
+      // else if (isRightF) nRF++; else if (isRightR) nRR++;
+      // else if (isHead) nHead++; else if (isBeak) nBeak++;
+      // else if (isTail) nTail++; else if (isBody) nBody++;
+      // else nUnknown++;
+
+      // // count new regions (independent of the else-if chain above so we can see overlaps rather than hide them)
+      // if (isTucked) nTucked++;
+      // if (isLeg) nLeg++;
+      // if (isLowerBeak) nLowerBeak++;
+    }
+
+    // console.log('-- REGION DECODE --');
+    // console.log('  L feather: ' + nLF + '  L frame: ' + nLR +
+    //             '  R feather: ' + nRF + '  R frame: ' + nRR);
+    // console.log('  head: ' + nHead + '  upper beak: ' + nBeak +
+    //             '  tail: ' + nTail + '  body: ' + nBody);
+    // console.log('  tucked: ' + nTucked + '  legs: ' + nLeg +
+    //             '  lowerBeak: ' + nLowerBeak + '  UNKNOWN: ' + nUnknown);
+
+    // // visBeakData histogram (what the shader actually receives)
+    // let vh = [0,0,0,0,0];
+    // for (let k = 0; k < nVerts; k++) vh[visBeakData[k]|0]++;
+    // console.log('  visBeakData histogram [0..4]: ' + vh.join(', ') +
+    //             '   (0=always 1=spread 2=tucked 3=legs 4=lowerBeak)');
+
+  } else {
+    console.warn('No vertex color attribute found at all. Available attributes:');
+    for (const name in birdGeo.attributes) console.warn('  ' + name);
+  }
+
+  // compute neck pivot from head vertices
+  neckPivot.set(0, 0, 0);
+  headCount = 0;
+  const posAttr = birdGeo.attributes.position;
+  for (let i = 0; i < nVerts; i++) {
+    if (headWeights[i] > 0.01) {
+      neckPivot.x += posAttr.getX(i);
+      neckPivot.y += posAttr.getY(i);
+      neckPivot.z += posAttr.getZ(i);
+      headCount++;
+    }
+  }
+  if (headCount > 0) {
+    neckPivot.divideScalar(headCount);
+    neckPivot.z *= 1.0; // shift pivot away from body
+  }
+  // console.log('Neck pivot: ' + neckPivot.x.toFixed(4) + ', ' +
+  //   neckPivot.y.toFixed(4) + ', ' + neckPivot.z.toFixed(4) +
+  //   ' (' + headCount + ' head verts)');
+
+  // FLAP HINGE HEIGHT = estimate wing hinge height from the mean y of wing vertices near the root (here = inner 20% of span)
+  // used as the pivot reference for wing-flap bending in the vertex shader
+  let shoulderY = 0, shoulderN = 0;
+  for (let i = 0; i < nVerts; i++) {
+    if (Math.abs(wingWeights[i]) > 0.01 && Math.abs(posAttr.getX(i)) < 0.2 * wingSpan) { shoulderY += posAttr.getY(i); shoulderN++; }
+  }
+  if (shoulderN > 0) shoulderY /= shoulderN;
+
+  // compute beak pivot from lower beak vertices (hinge for beak opening animation)
+  let beakPivot = new THREE.Vector3();
+  let beakPivotCount = 0;
+  let beakPivotMaxY = -Infinity;
+  for (let i = 0; i < nVerts; i++) {
+    if (visBeakData[i] > 3.5 && visBeakData[i] < 4.5) { // 4.0 = lower beak (5 = upper beak and 6 = tail must not move the hinge)
+      beakPivot.x += posAttr.getX(i);
+      beakPivot.z += posAttr.getZ(i);
+      const py = posAttr.getY(i);
+      if (py > beakPivotMaxY) beakPivotMaxY = py;
+      beakPivotCount++;
+    }
+  }
+  if (beakPivotCount > 0) {
+    beakPivot.x /= beakPivotCount;
+    beakPivot.z /= beakPivotCount;
+    beakPivot.y = beakPivotMaxY; // hinge at top of lower beak
+  } else {
+    beakPivot.copy(neckPivot); // fallback if no lower beak painted
+  }
+
+  // outline normals
+  // average normals across ALL vertices sharing a position, so coincident verts displace identically and the inflated hull stays connected
+  const smoothN = new Float32Array(nVerts * 3);
+  {
+    const nrm = birdGeo.attributes.normal;
+    const acc = {};
+    for (let i = 0; i < nVerts; i++) {
+      const k = posAttr.getX(i).toFixed(4) + ',' + posAttr.getY(i).toFixed(4) + ',' + posAttr.getZ(i).toFixed(4);
+      (acc[k] = acc[k] || [0, 0, 0, []])[3].push(i);
+      acc[k][0] += nrm.getX(i); acc[k][1] += nrm.getY(i); acc[k][2] += nrm.getZ(i);
+    }
+    for (const k in acc) {
+      const a = acc[k], len = Math.hypot(a[0], a[1], a[2]) || 1;
+      for (const i of a[3]) {
+        smoothN[i*3] = a[0]/len; smoothN[i*3+1] = a[1]/len; smoothN[i*3+2] = a[2]/len;
+      }
+    }
+  }
+  birdGeo.setAttribute('outlineNormal', new THREE.BufferAttribute(smoothN, 3));
+
+  // free a vertex-attribute slot: GLB color attr was only needed for the JS decode above
+  for (const name of ['color', '_color', 'color_0', 'COLOR_0']) {
+    if (birdGeo.attributes[name]) birdGeo.deleteAttribute(name);
+  }
+
+  birdGeo.setAttribute('wingWeight',
+    new THREE.BufferAttribute(wingWeights, 1));
+  birdGeo.setAttribute('headWeight',
+    new THREE.BufferAttribute(headWeights, 1));
+  birdGeo.setAttribute('visBeakData',
+    new THREE.BufferAttribute(visBeakData, 1));
+
+  if (birdGeo.attributes.uv) {
+    console.log('UVs found: yes (' + birdGeo.attributes.uv.count + ' verts)');
+  } else {
+    console.warn('UVs found: NO, patterns will fall back to object-space and look wrong');
+  }
+  console.log('Bird model loaded: ' + nVerts + ' vertices');
+
+  // birdGeo.computeVertexNormals(); // overwrite blender normals
+
+  // NOTE: GLTF faces +Z but Three.js faces -Z, so the rotateY(Math.PI) above turns the loaded model to face the correct forward direction
+
+  // SHADER MATERIAL (vertex shader in a const so the outline pass can reuse it)
+  const birdVertexShader = `
+      // per-vertex i.e. one value for each vertex of the bird mesh
+      attribute float wingWeight; // 0=body, >0 left wing root to tip, <0 right wing
+      attribute float headWeight; // 0=body/wing, 1=head
+      attribute vec3 outlineNormal; // position-averaged normal (connected hull)
+      attribute float visBeakData; // 0=always, 1=spread wing, 2=tucked wing, 3=legs, 4=lower beak, 5=upper beak, 6=tail
+
+      // per-instance one value for each bird in the flock, shared by all vertices of that bird
+      attribute vec3 instanceColor; // bird color from getColor()
+      attribute float flapOffset; // random phase offset, set once at init
+      attribute vec4 stateData; // [birdState, bankAngle, speed, verticalVel]
+      attribute vec4 extra; // [flareAngle, valence, arousal, beakOpen]
+      attribute vec3 rimColor; // behavioral state color (updated per frame)
+
+      uniform float uTime; // seconds
+      uniform vec3 uNeckPivot; // neck joint position for nystagmus rotation
+      uniform vec3 uBeakPivot; // beak hinge for open animation
+      uniform float uWingSpan;
+      uniform float uFlapAmp;
+
+      varying vec3 vColor;
+      flat varying vec3 vNormal;
+      varying vec3 vRim; // state rim color
+      varying vec3 vNormalView; // view-space normal for fresnel rim
+      varying vec3 vViewPos; // view-space position for fresnel rim
+      varying vec2 vAffect; // [valence, arousal] -> body color in fragment
+      varying vec2 vUv; // mesh UV for atlas sampling
+      varying vec3 vObjPos; // rest-pose object position... feathers are projected from this, so they stick to the mesh while it animates
+      varying vec3 vObjN; // rest-pose normal: picks which axis the feathers are projected along
+      varying float vRegion; // 0 body, 1 head, 2 tail, 3 spread wing, 5 tucked wing, 9 bare (legs + beak)
+      varying vec2 vPatternOffset; // per-bird shift of the feather pattern, so birds sharing a variant tile still differ
+
+      bool isPerspectiveMatrix( mat4 m ) { return m[2][3] == -1.0; }
+
+      uniform float uShoulderY; // mean height of wing shoulder vertices = flap hinge height (set in JS)
+
+      // flap height profile = the original baseFlap + tentOffset, as a function so the bend can sample its slope
+      // FLAP_UP / FLAP_DOWN = one gain for the whole wing, read from the wingtip's wingbeat (same at every span point)
+      // FLAP_UP at the top of the stroke and FLAP_DOWN at the bottom, blended smoothly through the cycle
+      // every pose is the original profile stretched vertically (should help the tent not invert and the wing not jump)
+      // NOTE: tuned by eye... maybe use citation later
+      const float FLAP_UP = 1.1;
+      const float FLAP_DOWN = 2.5;
+      float flapHeight(float t, float phase, float kBase, float kTent) {
+        // shoulder ramp = the wing shoulder stays at the body and the wing turns about a hinge just outside it
+        // was 0.15 + 0.85 * smoothstep(0.10, 0.25, t) which had issues...
+        // - it bent the wing approx. 1 unit out and left the inner trailing edge parked by the back like a frill
+        // - no ramp at all lets the wing roots cross over the back at the top of the stroke
+        float shoulderMask = smoothstep(0.03, 0.09, t);
+        float baseFlap = sin(phase - t * 0.6) * t * 0.12 * kBase * shoulderMask;
+        float tentStrength = (sin(phase) + 1.0) * 0.5 * 0.6 + 0.4;
+        float tent = t < 0.55 ? t / 0.55 : 1.0 - (t - 0.55) / 0.45 * 0.5;
+        float h = baseFlap + tent * tentStrength * 0.08 * kTent * shoulderMask;
+        float g = mix(FLAP_DOWN, FLAP_UP, smoothstep(-1.0, 1.0, sin(phase - 0.6)));
+        return g * h;
+      }
+      #include <logdepthbuf_pars_vertex>
+
+      void main() {
+        // unpack per-instance state
+        float birdState = stateData.x; // 0=forage 1=transit 2=murm 3=descent 4=roost
+        float bankAngle = stateData.y; // bank angle in radians
+        float birdSpeed = stateData.z; // speed in m/s
+        float vertVel   = stateData.w; // vertical velocity, negative=descending
+
+        vec3 pos = position;
+
+        vRim = rimColor;
+        vAffect = extra.yz;
+        vUv = uv;
+        vObjPos = position;
+        vObjN = normal;
+        vRegion = (visBeakData > 2.5 && visBeakData < 5.5) ? 9.0  // legs, lower beak, upper beak
+                : (visBeakData > 5.5) ? 2.0                       // tail
+                : (abs(wingWeight) > 0.01) ? 3.0                  // spread wing
+                : (visBeakData > 1.5 && visBeakData < 2.5) ? 5.0  // tucked wing
+                : (headWeight > 0.5) ? 1.0 : 0.0;                 // head / body
+        vPatternOffset = fract(vec2(0.618034, 0.414214) * flapOffset * 7.0); // flapOffset = random per bird (0..2pi)
+
+        // VISIBILITY: decode packed visBeakData
+        bool isLowerBeak = visBeakData > 3.5 && visBeakData < 4.5;
+        float visGroup = visBeakData > 3.5 ? 0.0 : visBeakData; // 4 lower beak, 5 upper beak, 6 tail = always visible
+        bool isGrounded = birdState < 0.5 || birdState > 3.5;
+
+        // extra.x = descent flare angle, extra.w = sound-driven beak open (independent lanes)
+        float flareAngle = max(extra.x, 0.0);
+        float openFromSound = max(extra.w, 0.0);
+
+        // WING ANIMATION
+        if (abs(wingWeight) > 0.01) {
+
+          // 1. FOLD = sweep wings backward along body during roost
+          // rotates wing vertices around Y axis (up) at the shoulder
+          // tip vertices (weight=1) fold more than root vertices (weight=0.25)
+          float foldAmount = 0.0;
+          if (birdState < 0.5) foldAmount = 1.2; // FORAGE = always folded (leg-powered hops, not wing-assisted)
+          else if (birdState > 2.5) foldAmount = 1.2 * clamp(1.0 - birdSpeed / 3.0, 0.0, 1.0); // descent + roost: fold as speed drops
+          
+          if (foldAmount > 0.01) {
+            // use actual X distance from body center for smooth fold
+            // normalize by max wing span so tips fold most
+            float foldAngle = foldAmount * abs(pos.x) / uWingSpan;
+            float fSign = wingWeight > 0.0 ? -1.0 : 1.0;
+            float cf = cos(fSign * foldAngle);
+            float sf = sin(fSign * foldAngle);
+            float foldX = pos.x * cf - pos.z * sf;
+            float foldZ = pos.x * sf + pos.z * cf;
+            pos.x = foldX;
+            pos.z = foldZ;
+          }
+
+          // TUCK = rotate wing plane from horizontal to vertical (pressed against body)
+          // applied after fold sweep, scaled by same foldAmount
+          if (foldAmount > 0.01) {
+            float tuckAngle = foldAmount * 1.3 * abs(pos.x) / uWingSpan; // tips tuck more
+            float tSign = wingWeight > 0.0 ? 1.0 : -1.0;
+            float ct = cos(tSign * tuckAngle);
+            float st = sin(tSign * tuckAngle);
+            // rotate around Z axis (forward) to make wing vertical
+            float tuckX = pos.x * ct - pos.y * st;
+            float tuckY = pos.x * st + pos.y * ct;
+            pos.x = tuckX;
+            pos.y = tuckY;
+          }
+
+          // 2. FLAP: variable tent = steep ^ shape on upstroke, flat-ish on downstroke
+          float flapScale = 1.0 - foldAmount / 1.2;
+          float freq = 10.0;
+          float phase = uTime * freq + flapOffset;
+          float t = abs(pos.x) / uWingSpan;
+
+          // GLIDE = reduce overall flap amplitude smoothly during banked descent
+          // scale the whole stroke, NOT parts of it (phase-dependent scaling can look jerky)
+          float glideSuppress = 1.0;
+          float glideAmount = smoothstep(0.15, 0.5, abs(bankAngle)) * smoothstep(-0.5, -2.0, vertVel);
+          glideSuppress = mix(1.0, 0.3, glideAmount);
+
+          // overall wing height oscillation (shoulder moves least, tip moves most)
+          float flapPhase = phase - t * 0.6;
+          // dead zone near shoulder: no displacement below 15% span, smoothly ramps from 0 to full between 15-30% span
+          float shoulderMask = 0.15 + 0.85 * smoothstep(0.10, 0.25, t);
+          // bigger flaps when slow (braking/landing), looks frantic without phase jumps (which was an issue when changing frequency)
+          float brakingBoost = 1.0 + clamp(1.0 - birdSpeed / 6.0, 0.0, 1.0) * 0.8;
+          float baseFlap = sin(flapPhase) * t * 0.12 * uFlapAmp * flapScale * glideSuppress * shoulderMask * brakingBoost;
+
+          // tent shape that varies with phase:
+          // upstroke (sin > 0): strong tent (steep ^)
+          // downstroke (sin < 0): weak tent (nearly flat)
+          // never negative = never inverts
+          float tentStrength = (sin(phase) + 1.0) * 0.5 * 0.6 + 0.4; // 0.4 to 1.0, always some tent
+
+          float peak = 0.55;
+          float tent;
+          if (t < peak) {
+            tent = t / peak;
+          } else {
+            tent = 1.0 - (t - peak) / (1.0 - peak) * 0.5;
+          }
+
+          float tentOffset = tent * tentStrength * 0.08 * uFlapAmp * flapScale * glideSuppress * shoulderMask;
+
+          // bend wing instead of shear (previously was pos.y += baseFlap + tentOffset;)
+          // the same height profile (flapHeight above) sets the local angle along the span and the wing is rebuilt from those angles
+          // thus, its length stays constant and the elbow rotates instead of stretching
+          {
+            float kB = uFlapAmp * flapScale * glideSuppress * brakingBoost;
+            float kT = uFlapAmp * flapScale * glideSuppress;
+            float r = abs(pos.x);
+            float sgn = pos.x < 0.0 ? -1.0 : 1.0;
+            const int FLAP_STEPS = 12;
+            float dr = r / float(FLAP_STEPS), X = 0.0, Y = 0.0, e = 0.004;
+            for (int k = 0; k < FLAP_STEPS; k++) {
+              float tm = (float(k) + 0.5) * dr / uWingSpan;
+              float ang = atan((flapHeight(tm + e, phase, kB, kT) - flapHeight(tm - e, phase, kB, kT)) / (2.0 * e * uWingSpan));
+              X += cos(ang) * dr;
+              Y += sin(ang) * dr;
+            }
+            float th = atan((flapHeight(t + e, phase, kB, kT) - flapHeight(t - e, phase, kB, kT)) / (2.0 * e * uWingSpan));
+            float yl = pos.y - uShoulderY; // wing thickness above/below the hinge turns with the wing
+            pos.x = sgn * (X - sin(th) * yl);
+            pos.y = uShoulderY + Y + cos(th) * yl;
+          }
+        }
+
+        // NOTE: pitch-up handled in JS instance orientation, not here
+        vec3 neckPivot = uNeckPivot;
+
+        // HEAD NYSTAGMUS = head counter-rotates against bank (roll) and flight pitch
+        if (headWeight > 0.01) {
+          // roll compensation around Z (forward axis)
+          float counterRoll = bankAngle * headWeight * 0.85;
+          float ch = cos(counterRoll);
+          float sh = sin(counterRoll);
+          vec3 rel = pos - neckPivot;
+          pos = neckPivot + vec3(rel.x * ch - rel.y * sh, rel.x * sh + rel.y * ch, rel.z);
+
+          // pitch compensation around X (pitch axis)
+          float pitch = asin(clamp(vertVel / max(birdSpeed, 1.0), -1.0, 1.0)); // flight path angle from vertical velocity
+          // bird head is kept level with two separate corrections:
+          // 1. flitch path pitch is countered at 0.6 (60%), a partial correction so head stays mostly level with horizon as bird climbs/dives
+          // 2. descent flare angle is countered for head fully at 100%
+          float counterPitch = -pitch * headWeight * 0.6 - flareAngle * headWeight;
+          float cp = cos(counterPitch);
+          float sp = sin(counterPitch);
+          vec3 rel2 = pos - neckPivot;
+          pos = neckPivot + vec3(rel2.x, rel2.y * cp - rel2.z * sp, rel2.y * sp + rel2.z * cp);
+
+          // PECK ANIMATION = periodic head-dip around the neck pivot (X axis), half-wave so the head dips down then returns
+          if (birdState < 0.5) {
+            // birds stop walking to probe, so peck only fires when nearly still
+            float probeGate = clamp(1.0 - birdSpeed * 30.0, 0.0, 1.0); // 1 when still, 0 when walking
+            float probeFreq = 5.0; // ~5.0 Hz probe cycle
+            float probePhase = uTime * probeFreq + flapOffset * 3.14159;
+            float probeDip = max(sin(probePhase), 0.0); // half of sine wave
+            probeDip *= probeDip; // sharpen so quick dip, longer with head up
+            probeDip *= 0.7 * probeGate; // max dip ~0.7 rad = ~40 deg, only when stopped
+            float cpk = cos(probeDip);
+            float spk = -sin(probeDip);
+            vec3 rel3 = pos - neckPivot;
+            pos = neckPivot + vec3(rel3.x, rel3.y * cpk - rel3.z * spk, rel3.y * spk + rel3.z * cpk);
+          }
+
+          // BEAK OPENING = lower beak opens, driven by sound engine via extra.w
+          if (isLowerBeak && openFromSound > 0.01) {
+            float openAmt = openFromSound * 0.5; // scale to reasonable rotation (~0.25 rad max)
+            float cg = cos(-openAmt);
+            float sg = sin(-openAmt);
+            vec3 relB = pos - uBeakPivot;
+            pos = uBeakPivot + vec3(relB.x, relB.y * cg - relB.z * sg, relB.y * sg + relB.z * cg);
+          }
+        }
+
+        // VISIBILITY: collapse hidden geometry to degenerate triangles
+        if (visGroup > 0.5 && visGroup < 1.5 && isGrounded)  pos = vec3(0.0); // hide spread wings on ground
+        if (visGroup > 1.5 && visGroup < 2.5 && !isGrounded) pos = vec3(0.0); // hide tucked wings in flight
+        if (visGroup > 2.5 && !isGrounded)                   pos = vec3(0.0); // hide legs in flight
+
+        #ifdef OUTLINE
+        // inverted-hull outline = inflate along the normal
+        // scaling grows linearly with camera distance, but capped at a scaling factor of 10.0
+        // skip cel-shading for collapsed (hidden) vertices
+        bool collapsed = (visGroup > 0.5 && visGroup < 1.5 && isGrounded)
+                      || (visGroup > 1.5 && visGroup < 2.5 && !isGrounded)
+                      || (visGroup > 2.5 && !isGrounded);
+        if (!collapsed) {
+          float camDist = distance(cameraPosition, (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz);
+          pos += normalize(outlineNormal) * uOutlinePx * min(1.0 + camDist * 0.1, 10.0);
+        }
+        #endif
+
+        // apply instance transform
+        vec4 worldPos = instanceMatrix * vec4(pos, 1.0);
+        vec4 mvPos = modelViewMatrix * vec4(worldPos.xyz, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+        #include <logdepthbuf_vertex>
+
+        vColor = instanceColor;
+        vNormal = mat3(instanceMatrix) * normal;
+        vViewPos = mvPos.xyz;
+        vNormalView = mat3(modelViewMatrix) * (mat3(instanceMatrix) * normal);
+      }
+    `;
+
+  birdMat = new THREE.ShaderMaterial({
+    vertexShader: birdVertexShader,
+    // USE_MARK_ATLAS is defined when the per-bird atlas was embedded
+    // without the atlas, markings are disabled so exports without baked textures still render
+    fragmentShader: (HAS_MARK_ATLAS ? '' : '#define NO_MARKS\n') + (FEATHER_MODE ? '#define FEATHER_MARKS\n' : '') + `
+      varying vec3 vColor;
+      flat varying vec3 vNormal;
+      varying vec3 vRim;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      varying vec2 vAffect;
+      varying vec2 vUv;
+      varying vec3 vObjPos;
+      varying vec3 vObjN;
+      varying float vRegion;
+      varying vec2 vPatternOffset;
+      uniform sampler2D uMarkAtlas;
+
+      #include <logdepthbuf_pars_fragment>
+      uniform vec2 uAtlasInner; // inner tile size in atlas UV units
+      uniform vec2 uAtlasPad; // border/gutter width in atlas UV units
+      uniform float uAtlasRepeat; // atlas tiles per local unit
+
+      // affect -> Oklab ranges (NOTE: must match config.py VALENCE_A_RANGE / AROUSAL_B_RANGE)
+      // valence -1 (bad) -> a=+0.13 (red); +1 (good) -> a=-0.05 (green)
+      // arousal  0 (calm) -> b=-0.09 (blue); 1 -> b=+0.09 (yellow)
+      const vec2 VAL_A = vec2(0.13, -0.05); // (at valence -1, at valence +1)
+      const vec2 ARO_B = vec2(-0.09, 0.09); // (at arousal 0, at arousal 1)
+      const vec2 AFFECT_L = vec2(0.45, 0.73); // body lightness from energy (low to high)
+
+      // Oklab -> linear sRGB (see https://bottosson.github.io/posts/oklab/)
+      vec3 oklabToLinear(float L, float a, float b) {
+        float l_ = L + 0.3963377774*a + 0.2158037573*b;
+        float m_ = L - 0.1055613458*a - 0.0638541728*b;
+        float s_ = L - 0.0894841775*a - 1.2914855480*b;
+        float l = l_*l_*l_, m = m_*m_*m_, s = s_*s_*s_;
+        return vec3(
+          4.0767416621*l - 3.3077115913*m + 0.2309699292*s,
+         -1.2684380046*l + 2.6097574011*m - 0.3413193965*s,
+         -0.0041960863*l - 0.7034186147*m + 1.7076147010*s
+        );
+      }
+      vec3 linearToSrgb(vec3 c) {
+        vec3 lo = 12.92 * c;
+        vec3 hi = 1.055 * pow(max(c, 0.0), vec3(1.0/2.4)) - 0.055;
+        return mix(lo, hi, step(0.0031308, c));
+      }
+
+      float hash13(vec3 p) {
+        p = fract(p * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+      }
+
+      // sample this bird's marking texture
+      // with the atlas: vColor.gb stores this bird's tile origin
+      // fract() repeats the pattern inside that tile without bleeding into neighboring tiles
+      // without the atlas: return white (i.e. no markings)
+      float markTexel(vec2 p) {
+      #ifdef NO_MARKS
+        return 1.0; // white = no mark (quick export / no atlas embedded)
+      #else
+        vec2 uv = vColor.gb + uAtlasPad + fract(p) * uAtlasInner;
+        return texture2D(uMarkAtlas, uv).r;
+      #endif
+      }
+
+      #ifdef FEATHER_MARKS
+      // each atlas texel = (tone, t, |s|, shadow) = four pieces of info about feather at that surface location
+      // - tone   = per-feather tone (coherence trait) i.e. lightness variation of the feather
+      // - t      = 0 at the feather's base, 1 at its tip i.e. position along the feather
+      // - |s|    = 0 on the shaft, 1 at the vane margin i.e. position across the feather
+      // - shadow = 0-1 occlusion just past the edge of an overlying feather i.e. how much feather occluded by an overlapping feather
+      // color = species base (fixed) + mood sheen (live valence/arousal) + energy lightness (live, vColor.r)
+      const float FEATHER_REPEAT = 8.0;   // atlas tiles per meter of bird (object space, after the 0.4m rescale)
+      const float WING_SWEEP = 0.349066;  // i.e. 20 deg, wing feathers angle outward
+      const vec2 SPECIES_AB = vec2(-0.011971, -0.032889); // species color, Oklab (a, b): slate = hue 250 deg, chroma 0.035
+      const float TONE_AMP = 0.24;        // lightness swing between the lightest and darkest feather tones
+      const float SHEEN_GAIN = 2.5;       // mood color vividness in the sheen (scales the body-color Oklab ranges)
+      const float SHEEN_FLOOR = 0.6;      // sheen seen head-on (rises to 1 at glancing angles)
+      const float SHEEN_TIP = 0.4;        // 0 = sheen over the whole feather, 1 = only on its exposed tip
+      const float LIGHT_GAIN = 0.8;       // overall brightness of the feather shading (1.0 clipped light feathers to white)
+      const float SHEEN_SWING = 0.436332; // 25 deg hue swing either side of the mood hue (average = mood hue)
+      const float SHEEN_BANDS = 1.5;      // hue bands along each feather
+      const float RELIEF = 0.4;           // bump strength of the feather relief
+      const float DIFFUSE_W = 0.5;        // diffuse weight in feather mode (voronoi mode uses 0.3)
+      const vec3 BARE_RGB = vec3(0.46, 0.42, 0.37); // legs + beak = muted bare color (sRGB)
+
+      vec2 rot2(vec2 p, float ang) { float c = cos(ang), s = sin(ang); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }
+
+      vec4 featherTexel(vec2 p) {
+        vec2 uv = vColor.gb + uAtlasPad + fract(p + vPatternOffset) * uAtlasInner;
+        return texture2D(uMarkAtlas, uv);
+      }
+
+      // color of one projected feather (before lighting calculation) in .rgb, relief height in .a
+      vec4 featherShade(vec2 p, float L0, vec2 mood, float fres) {
+        vec4 F = featherTexel(p);
+        float tone = F.r, t = F.g, s = F.b, sh = F.a;
+        // calculate a height value for the bump mapping where the vane is raised across its width and the shadow/occlusion information lowers the surface beneath overlapping feathers
+        float h = 0.55 * (1.0 - sh) + 0.30 * (1.0 - s * s);
+        // shaft and barbs reconstructed from (t, |s|) alone... feathers are 3.4 R long and 0.8 R wide, barbs R/3.5 apart at 40 deg (bake_feathers constants)
+        float rach = exp(-pow(16.0 * s, 2.0)) * step(t, 0.92);
+        float barb = 0.5 + 0.5 * cos(6.2831853 * 3.5 * (3.4 * t - 0.8 * 1.1918 * s));
+        float vane = clamp(1.0 - s, 0.0, 1.0);
+        float d = clamp((tone - 0.30) / 0.25, -1.0, 1.0); // -1 darkest to +1 lightest feather
+        float L = L0 + TONE_AMP * d + 0.03 * rach - 0.02 * (barb - 0.5) * vane;
+        vec2 ab = SPECIES_AB * (1.0 - 0.25 * d); // darker feathers slightly richer
+        // MOOD SHEEN i.e. color = live mood, strongest on exposed tips and at glancing angles
+        float view = SHEEN_FLOOR + (1.0 - SHEEN_FLOOR) * pow(fres, 1.5);
+        float S = view * mix(1.0, smoothstep(0.45, 0.95, t), SHEEN_TIP) * (1.0 - 0.7 * sh);
+        float band = sin(6.2831853 * (SHEEN_BANDS * t + 0.8 * fres));
+        ab = mix(ab, rot2(mood, SHEEN_SWING * band), clamp(S, 0.0, 1.0));
+        L += 0.03 * S;
+        L *= 1.0 - 0.30 * sh;
+        return vec4(linearToSrgb(oklabToLinear(L, ab.x, ab.y)), h);
+      }
+
+      // bump-mapped normal from a height without UV tangents (surface-gradient form, as in three.js perturbNormalArb)
+      vec3 featherBump(vec3 pos, vec3 n, float h) {
+        vec2 dH = vec2(dFdx(h), dFdy(h)) * RELIEF * 0.012;
+        vec3 sx = dFdx(pos), sy = dFdy(pos);
+        vec3 r1 = cross(sy, n), r2 = cross(n, sx);
+        float det = dot(sx, r1);
+        vec3 grad = sign(det) * (dH.x * r1 + dH.y * r2);
+        return normalize(abs(det) * n - grad);
+      }
+
+      vec3 featherColor(float L0, float valence, float arousal, vec3 lightDirWorld) {
+        vec3 N = normalize(vNormalView);
+        if (!gl_FrontFacing) N = -N;
+        float fres = 1.0 - abs(dot(N, normalize(-vViewPos)));
+        vec3 Lv = normalize(mat3(viewMatrix) * lightDirWorld);
+        if (vRegion > 8.5) return BARE_RGB * (0.7 + DIFFUSE_W * abs(dot(N, Lv))); // legs + beak have no feathers
+        vec2 mood = vec2(mix(VAL_A.x, VAL_A.y, (valence + 1.0) * 0.5), mix(ARO_B.x, ARO_B.y, arousal)) * SHEEN_GAIN;
+        // project along the axis the (rest-pose) surface faces, so feathers point along +v = tailward (+z) or down
+        vec3 n0 = normalize(vObjN);
+        vec3 w = pow(abs(n0), vec3(6.0)); w /= (w.x + w.y + w.z);
+        if (vRegion > 1.5 && vRegion < 3.5) { w = vec3(0.0, pow(abs(n0.y), 4.0), pow(abs(n0.z), 4.0)); w /= (w.y + w.z + 1e-6); } // tail + spread wings lie flat in xz to avoid a span-wise smear
+        if (vRegion > 4.5 && vRegion < 5.5) { w = vec3(pow(abs(n0.x), 2.0), pow(abs(n0.y), 4.0), 0.0); w /= (w.x + w.y + 1e-6); } // tucked wings stand vertical
+        float yaw = (vRegion > 2.5 && vRegion < 5.5) ? WING_SWEEP * sign(vObjPos.x) : 0.0;
+        vec4 c = featherShade(vObjPos.yz * FEATHER_REPEAT, L0, mood, fres) * w.x
+               + featherShade(rot2(vObjPos.xz, yaw) * FEATHER_REPEAT, L0, mood, fres) * w.y
+               + featherShade(vec2(vObjPos.x, -vObjPos.y) * FEATHER_REPEAT, L0, mood, fres) * w.z;
+        vec3 Nb = featherBump(vViewPos, N, c.a);
+        return c.rgb * (0.7 + DIFFUSE_W * abs(dot(Nb, Lv))) * LIGHT_GAIN;
+      }
+      #endif
+
+      void main() {
+        #include <logdepthbuf_fragment>
+
+        // BODY COLOR FROM AFFECT (Oklab)
+        float valence = vAffect.x;
+        float arousal = vAffect.y;
+        float a = mix(VAL_A.x, VAL_A.y, (valence + 1.0) * 0.5);
+        float bb = mix(ARO_B.x, ARO_B.y, arousal);
+        float L = vColor.r;
+        vec3 bodyLin = oklabToLinear(L, a, bb);
+
+        vec3 lightDir = normalize(vec3(0.5, 0.8, -0.3));
+        float diffuse = abs(dot(normalize(vNormal), lightDir));
+        float ambient = 0.7;
+        vec3 color = linearToSrgb(bodyLin) * (ambient + diffuse * 0.3);
+
+      #ifdef FEATHER_MARKS
+        // in feather mode, species color + mood sheen + energy lightness, see featherColor()
+        color = featherColor(L, valence, arousal, lightDir);
+      #else
+        // UV sampling: one fetch of this bird's tile via the mesh unwrap
+        // markTexel() wraps with fract(), so UVs outside 0 to 1 tile seamlessly (the pattern is toroidal)
+        float texel = markTexel(vUv * uAtlasRepeat);
+        float markAmt = 1.0 - texel;
+
+        // darken in Oklab L (perceptual) instead of multiplying sRGB
+        float LdarkAmt = 0.30; // how far down L a full mark pulls (0=none, 1=black)
+        float Lmarked = L * (1.0 - LdarkAmt * markAmt);
+        vec3 markedLin = oklabToLinear(Lmarked, a, bb);
+        vec3 marked = linearToSrgb(markedLin) * (ambient + diffuse * 0.3);
+        color = marked;
+      #endif
+
+        // BEHAVIORAL STATE RIM
+        float rim = 1.0 - max(0.0, dot(normalize(vNormalView), normalize(-vViewPos)));
+        rim = pow(rim, 2.5);
+        float rimActive = step(0.01, vRim.r + vRim.g + vRim.b);
+        color = mix(color, vRim, rim * 0.7 * rimActive);
+
+        gl_FragColor = vec4(color, 1.0);
+      }
+    `,
+    side: THREE.DoubleSide,
+    extensions: { derivatives: true }, // enables derivates extension in GLSL bc need dFdx/dFdy for the feather relief (built in on WebGL2, needed on WebGL1)
+    uniforms: {
+      uTime: { value: 0.0 },
+      uAtlasRepeat: { value: 3.0 }, // TODO: tune: 4 = old coarse look, 12-16 = fine marks
+      uMarkAtlas: { value: markAtlasTex },
+      uAtlasInner: { value: HAS_MARK_ATLAS ? new THREE.Vector2(
+        MARK_ATLAS_META.tile / MARK_ATLAS_META.w,
+        MARK_ATLAS_META.tile / MARK_ATLAS_META.h) : new THREE.Vector2(1, 1) },
+      uAtlasPad: { value: HAS_MARK_ATLAS ? new THREE.Vector2(
+        MARK_ATLAS_META.pad / MARK_ATLAS_META.w,
+        MARK_ATLAS_META.pad / MARK_ATLAS_META.h) : new THREE.Vector2(0, 0) },
+      uNeckPivot: { value: new THREE.Vector3(neckPivot.x, neckPivot.y, neckPivot.z) },
+      uBeakPivot: { value: new THREE.Vector3(beakPivot.x, beakPivot.y, beakPivot.z) },
+      uWingSpan: { value: wingSpan },
+      uShoulderY: { value: shoulderY }, // flap hinge height (bending flap)
+      uFlapAmp: { value: 0.6 }, // TODO tweak this: 0.3 = subtle, 0.6 = moderate, 1.0 = dramatic flapping
+      uOutlinePx: { value: 0.004 }, // outline thickness in screen pixels
+    },
+  });
+
+  // create instanced mesh
+  birds = new THREE.InstancedMesh(birdGeo, birdMat, N_BIRDS);
+  birds.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+  // per-instance color
+  colorArr = new Float32Array(N_BIRDS * 3);
+  birdGeo.setAttribute('instanceColor',
+    new THREE.InstancedBufferAttribute(colorArr, 3));
+  birdGeo.attributes.instanceColor.setUsage(THREE.DynamicDrawUsage);
+
+  // per-instance flap offset (random phase, set once)
+  flapOffsetArr = new Float32Array(N_BIRDS);
+  for (let i = 0; i < N_BIRDS; i++) flapOffsetArr[i] = Math.random() * Math.PI * 2;
+  birdGeo.setAttribute('flapOffset',
+    new THREE.InstancedBufferAttribute(flapOffsetArr, 1));
+
+  // per-instance state: [birdState, bankAngle, speed, verticalVel]
+  stateDataArr = new Float32Array(N_BIRDS * 4);
+  birdGeo.setAttribute('stateData',
+    new THREE.InstancedBufferAttribute(stateDataArr, 4));
+  birdGeo.attributes.stateData.setUsage(THREE.DynamicDrawUsage);
+
+  // packed per-instance extras: [flareAngle, valence, arousal] — one attribute to save a slot
+  extraArr = new Float32Array(N_BIRDS * 4);
+  birdGeo.setAttribute('extra',
+    new THREE.InstancedBufferAttribute(extraArr, 4));
+  birdGeo.attributes.extra.setUsage(THREE.DynamicDrawUsage);
+
+  // per-instance rim color = behavioral state, updated each frame
+  rimColorArr = new Float32Array(N_BIRDS * 3);
+  birdGeo.setAttribute('rimColor',
+    new THREE.InstancedBufferAttribute(rimColorArr, 3));
+  birdGeo.attributes.rimColor.setUsage(THREE.DynamicDrawUsage);
+
+  scene.add(birds);
+
+  // CEL OUTLINE: second instanced pass, back faces only, inflated in the vertex shader
+  // outline shares bird's geometry, instance matrices, and the uniforms object with birdMat, so flapping/uTime stay in sync with zero per-frame cost
+  const outlineMat = new THREE.ShaderMaterial({
+    vertexShader: '#define OUTLINE\nuniform float uOutlinePx;\n' + birdVertexShader,
+    fragmentShader: '#include <logdepthbuf_pars_fragment>\nvoid main() {\n#include <logdepthbuf_fragment>\ngl_FragColor = vec4(0.02, 0.02, 0.05, 1.0);\n}',
+    side: THREE.BackSide,
+    uniforms: birdMat.uniforms,
+  });
+  const outlineBirds = new THREE.InstancedMesh(birdGeo, outlineMat, N_BIRDS);
+  outlineBirds.instanceMatrix = birds.instanceMatrix; // share transforms; setFrame updates both
+  scene.add(outlineBirds);
+
+  // set first frame now that birds are loaded
+  setFrame(0);
+
+  console.log('Flock instanced: ' + N_BIRDS + ' birds, ' +
+    birdGeo.attributes.position.count + ' verts/bird');
+});
+
+// ---
+// FIELD VISUALIZATION
+// 1. an adjustable scalar-field slice
+// 2. wind particles advected through a shipped wind snapshot
+var FieldViz = (function () {
+  var wf = D.windfield || null;
+  var roads = (D.world && D.world.roads) || [];
+  var sources = (D.world && D.world.point_sources) || [];
+
+  var domOrigin = (D.buildings && D.buildings.origin) || (wf && wf.origin) || [-512, -512, 0];
+  var ox = wf ? wf.origin[0] : domOrigin[0], oy = wf ? wf.origin[1] : domOrigin[1], oz = wf ? wf.origin[2] : domOrigin[2];
+  var domX = wf ? wf.dims[0] * wf.spacing   : 1024;
+  var domY = wf ? wf.dims[1] * wf.spacing   : 1024;
+  var domZ = wf ? wf.dims[2] * wf.spacing_z : 120; // sim-space vertical extent
+
+  var curDay = 1.0, windMagRef = 1.0, curField = 'wind_mag';
+  var sliceMode = 'horizontal', sliceAlt = 30, sliceHeading = 0, sliceOffset = 0;
+
+  // trilinear wind sample, SIM coords -> [u,v,w] (raw units)
+  function sampleWind(x, y, z) {
+    if (!wf) return [0, 0, 0];
+    var W = wf.dims[0], H = wf.dims[1], Dz = wf.dims[2];
+    var gx = Math.max(0, Math.min(W - 1.001, (x - wf.origin[0]) / wf.spacing));
+    var gy = Math.max(0, Math.min(H - 1.001, (y - wf.origin[1]) / wf.spacing));
+    var gz = Math.max(0, Math.min(Dz - 1.001, (z - wf.origin[2]) / wf.spacing_z));
+    var x0 = gx | 0, y0 = gy | 0, z0 = gz | 0, fx = gx - x0, fy = gy - y0, fz = gz - z0;
+    var u = 0, v = 0, w = 0;
+    for (var dz = 0; dz < 2; dz++) for (var dy = 0; dy < 2; dy++) for (var dx = 0; dx < 2; dx++) {
+      var g = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
+      var id = (x0 + dx) + W * ((y0 + dy) + H * (z0 + dz));
+      u += wf.u[id] * g; v += wf.v[id] * g; w += wf.w[id] * g;
+    }
+    return [u, v, w];
+  }
+  if (wf) { // auto-calibrate magnitude so the color ramp uses its full range
+    var mx = 1e-3;
+    for (var i = 0; i < wf.u.length; i++) {
+      var m = Math.hypot(wf.u[i], wf.v[i], wf.w[i]); if (m > mx) mx = m;
+    }
+    windMagRef = mx;
+  }
+
+  // scalar fields = read the grid shipped from environment.py 
+  var sf = D.scalarfields || null;
+  function fScalar(name, x, y, z) {
+    if (!sf || !sf.fields[name]) return 0;
+    var W = sf.dims[0], H = sf.dims[1], Dz = sf.dims[2], arr = sf.fields[name];
+    var gx = Math.max(0, Math.min(W - 1.001, (x - sf.origin[0]) / sf.spacing));
+    var gy = Math.max(0, Math.min(H - 1.001, (y - sf.origin[1]) / sf.spacing));
+    var gz = Math.max(0, Math.min(Dz - 1.001, (z - sf.origin[2]) / sf.spacing_z));
+    var x0 = gx | 0, y0 = gy | 0, z0 = gz | 0, fx = gx - x0, fy = gy - y0, fz = gz - z0, val = 0;
+    for (var dz = 0; dz < 2; dz++) for (var dy = 0; dy < 2; dy++) for (var dx = 0; dx < 2; dx++) {
+      var g = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
+      val += arr[(x0 + dx) + W * ((y0 + dy) + H * (z0 + dz))] * g;
+    }
+    return val;
+  }
+  function fPollution(x, y, z) { return fScalar('pollution', x, y, z); }
+  function fNoise(x, y, z)     { return fScalar('noise', x, y, z); }
+  function fLight(x, y, z)     { return fScalar('light', x, y, z); }
+  function fTemp(x, y, z)      { return fScalar('temperature', x, y, z); }
+  function fWindMag(x, y, z) {
+    var w = sampleWind(x, y, z);
+    return Math.min(1, Math.hypot(w[0], w[1], w[2]) / windMagRef);
+  }
+  var FIELDS = { wind_mag: fWindMag, pollution: fPollution, noise: fNoise, light: fLight, temperature: fTemp };
+
+  function ramp(t) { // blue -> green -> red
+    t = Math.max(0, Math.min(1, t));
+    return [Math.max(0, Math.min(1, 1.5 * t - 0.4)),
+            Math.max(0, Math.min(1, 1 - Math.abs(t - 0.5) * 2)),
+            Math.max(0, Math.min(1, 1 - 1.5 * t))];
+  }
+
+  // 1. SLICE = flat plane, altitude + two tilt axes, colored by the chosen field
+  var SEG = 48;
+  var sliceGeo = new THREE.PlaneGeometry(1, 1, SEG, SEG);
+  sliceGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1) * 3), 3));
+  var sliceMesh = new THREE.Mesh(sliceGeo, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }));
+  sliceMesh.renderOrder = 999;
+  sliceMesh.visible = false; scene.add(sliceMesh);
+  var _v = new THREE.Vector3(), _nrm = new THREE.Vector3(), _localN = new THREE.Vector3(0, 0, 1);
+  function updateSlice() {
+    if (!sliceMesh.visible) return;
+    // a slice = a normal + an offset along it, we use two preset kinds:
+    // 1. horizontal has normal=up, offset=altitude
+    // 2. vertical has normal=heading direction (rotates about world-up), offset=how far along that normal
+    if (sliceMode === 'horizontal') {
+      _nrm.set(0, 1, 0);
+      sliceMesh.scale.set(domX, domY, 1);
+      sliceMesh.position.set(0, sliceAlt, 0);
+    } else {
+      var th = sliceHeading * Math.PI / 180;
+      _nrm.set(Math.sin(th), 0, Math.cos(th)); // horizontal normal
+      sliceMesh.scale.set(domX, domZ, 1); // wide along-alley, domZ tall
+      sliceMesh.position.set(_nrm.x * sliceOffset, domZ / 2, _nrm.z * sliceOffset); // stands on the ground
+    }
+    // point the plane's local +Z at the normal via the shortest arc = zero roll, nothing to stack
+    // for a horizontal normal this conveniently keeps the plane's local-Y world-vertical
+    sliceMesh.quaternion.setFromUnitVectors(_localN, _nrm);
+    sliceMesh.updateMatrixWorld(true);
+    var fn = FIELDS[curField], pos = sliceGeo.attributes.position, col = sliceGeo.attributes.color;
+    for (var k = 0; k < pos.count; k++) {
+      _v.set(pos.getX(k), pos.getY(k), pos.getZ(k));
+      sliceMesh.localToWorld(_v); // three-world
+      var c = fn(_v.x, _v.z, _v.y); // three (x,y,z) -> sim (x, z, y)
+      var rgb = ramp(c); col.setXYZ(k, rgb[0], rgb[1], rgb[2]);
+    }
+    col.needsUpdate = true;
+  }
+
+  // 2. PARTICLES: wind flow, advected viewer-side
+  var NP = 3000, MAXAGE = 300;
+  var DT = (wf && wf.dt_sim != null) ? wf.dt_sim : 0.12; // sim-seconds per frame: particles advance wind * scaled_wind_speed * dt_sim = true sim speed
+  var SPEED = (wf && wf.wind_speed != null) ? wf.wind_speed : 1.0; // = scaled_wind_speed: particles move at true wind speed, 0 = still
+  var pPos = new Float32Array(NP * 3), pAge = new Float32Array(NP);
+  // building occupancy: reuse the shipped voxel list as an O(1) lookup so particles
+  // actually collide with walls instead of sailing through them
+  var solid = new Set();
+  var bCS = (D.buildings && D.buildings.cs) || (wf ? wf.spacing : 8);
+  var bCSZ = (D.buildings && D.buildings.cs_z) || bCS;
+  if (D.buildings && D.buildings.voxels) {
+    var vX = D.buildings.voxels[0], vY = D.buildings.voxels[1], vZ = D.buildings.voxels[2];
+    for (var b = 0; b < D.buildings.count; b++) solid.add(vX[b] + ',' + vY[b] + ',' + vZ[b]);
+  }
+  var bOriginWind = D.buildings ? (D.buildings.origin || [-512, -512, 0]) : [-512, -512, 0];
+  function inBuilding(x, y, z) {
+    var ix = Math.floor((x - bOriginWind[0]) / bCS);
+    var iy = Math.floor((y - bOriginWind[1]) / bCS);
+    var iz = Math.floor((z - bOriginWind[2]) / bCSZ);
+    return solid.has(ix + ',' + iy + ',' + iz);
+  }
+
+  var respawnCount = 0; // rolling count of respawns, for the health readout
+  var RANDOM_FRAC = 0.25; // fraction of respawns placed randomly (ensures coverage); rest spawn from inflow edge (conserves stability)
+  function seed(i) {
+    var x = ox + Math.random()*domX, y = oy + Math.random()*domY, z = oz + Math.random()*domZ;
+    if (Math.random() < RANDOM_FRAC) { pPos[i*3]=x; pPos[i*3+1]=y; pPos[i*3+2]=z; pAge[i]=0; return; } // random drop
+    // otherwise inject on the upwind edge, walk back upwind to the boundary so it streams across
+    var w = sampleWind(x, y, z), sp = Math.hypot(w[0], w[1], w[2]);
+    if (sp > 1e-4) {
+      // how far to the upwind boundary along -w, per axis, take the nearest crossing
+      var tx = w[0] > 0 ? (x - ox)/w[0] : (w[0] < 0 ? (x - (ox+domX))/w[0] : Infinity);
+      var ty = w[1] > 0 ? (y - oy)/w[1] : (w[1] < 0 ? (y - (oy+domY))/w[1] : Infinity);
+      var t = Math.min(tx, ty) * (0.6 + 0.4*Math.random()); // partway in, so they don't all hug the edge
+      x -= w[0]*t; y -= w[1]*t; z -= w[2]*t;
+    }
+    pPos[i*3] = x; pPos[i*3+1] = y; pPos[i*3+2] = z; pAge[i] = 0;
+  }
+  // initial fill = random everywhere, but respawns use seed() below
+  for (var i = 0; i < NP; i++) {
+    pPos[i*3] = ox + Math.random()*domX; pPos[i*3+1] = oy + Math.random()*domY; pPos[i*3+2] = oz + Math.random()*domZ;
+    pAge[i] = 25; // start fully faded-in so the opening frame isn't a field of dots scaling up
+  }
+  var pMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.4, 5, 4),
+    new THREE.MeshBasicMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.75 }), NP);
+  pMesh.visible = false; scene.add(pMesh);
+  var _po = new THREE.Object3D();
+  function updateParticles() {
+    if (!pMesh.visible || !wf) return;
+    respawnCount = 0;
+    for (var i = 0; i < NP; i++) {
+      var x = pPos[i*3], y = pPos[i*3+1], z = pPos[i*3+2];
+      var w = sampleWind(x, y, z), sp = Math.hypot(w[0], w[1], w[2]);
+      pAge[i]++;
+      // respawn on: leaving the domain, or entering a building (real wall collision)
+      if (x < ox || x > ox+domX || y < oy || y > oy+domY || z < oz || z > oz+domZ ||
+          inBuilding(x, y, z)) {
+        seed(i); respawnCount++; x = pPos[i*3]; y = pPos[i*3+1]; z = pPos[i*3+2];
+      } else {
+        x += w[0]*DT*SPEED; y += w[1]*DT*SPEED; z += w[2]*DT*SPEED;
+        pPos[i*3] = x; pPos[i*3+1] = y; pPos[i*3+2] = z;
+      }
+      var fade = Math.min(1, pAge[i] / 25); // fade in after (re)spawn; no age-death
+      _po.position.set(x, z, y); _po.scale.set(fade, fade, fade);
+      _po.updateMatrix(); pMesh.setMatrixAt(i, _po.matrix); // sim -> three
+    }
+    pMesh.instanceMatrix.needsUpdate = true;
+    if (_pcount) _pcount.textContent = 'particles ' + NP + ' · respawn/f ' + respawnCount;
+  }
+
+  // UI panel for field visualization
+  var panel = document.createElement('div');
+  panel.style.cssText = 'display:none;position:fixed;right:10px;top:48px;z-index:20;background:rgba(20,24,30,.82);color:#cdd;font:12px sans-serif;padding:10px;border-radius:6px;width:180px';
+  panel.innerHTML =
+    '<div style="font-weight:bold;margin-bottom:6px">Fields</div>' +
+    '<label><input type="checkbox" id="fv-part"> wind particles</label><br>' +
+    '<label><input type="checkbox" id="fv-slice"> field slice</label><br>' +
+    '<select id="fv-field" style="width:100%;margin:5px 0">' +
+      '<option value="wind_mag">wind magnitude</option><option value="pollution">pollution</option>' +
+      '<option value="noise">noise</option><option value="light">light</option>' +
+      '<option value="temperature">temperature</option></select>' +
+      '<button id="fv-mode" style="width:100%;margin:2px 0 6px">mode: horizontal</button>' +
+    '<div id="fv-h">altitude <span id="fv-altv">30</span>' +
+      '<input type="range" id="fv-alt" min="0" max="120" value="30" style="width:100%"></div>' +
+    '<div id="fv-v" style="display:none">' +
+      'heading <span id="fv-hdgv">0&deg;</span>' +
+      '<input type="range" id="fv-hdg" min="0" max="360" value="0" style="width:100%"><br>' +
+      'offset <span id="fv-offv">0</span>' +
+      '<input type="range" id="fv-off" min="-512" max="512" value="0" style="width:100%"></div>' +
+    '<div id="fv-pcount" style="margin-top:6px;opacity:0.7"></div>';
+  document.body.appendChild(panel);
+  panel.id = 'field-panel';
+
+  var _pcount = panel.querySelector('#fv-pcount');
+  var _fbtn = document.getElementById('btn-fields');
+  if (_fbtn) _fbtn.onclick = function () {
+    panel.style.display = (panel.style.display === 'none' ? 'block' : 'none');
+    _fbtn.classList.toggle('on');
+    stackPanels();
+  };
+  panel.querySelector('#fv-part').onchange  = function (e) { pMesh.visible = e.target.checked; };
+  panel.querySelector('#fv-slice').onchange = function (e) { sliceMesh.visible = e.target.checked; updateSlice(); };
+  panel.querySelector('#fv-field').onchange = function (e) { curField = e.target.value; updateSlice(); };
+  var _mbtn = panel.querySelector('#fv-mode'),
+      _hdiv = panel.querySelector('#fv-h'), _vdiv = panel.querySelector('#fv-v');
+  _mbtn.onclick = function () {
+    sliceMode = (sliceMode === 'horizontal') ? 'vertical' : 'horizontal';
+    _mbtn.textContent = 'mode: ' + sliceMode;
+    _hdiv.style.display = (sliceMode === 'horizontal') ? 'block' : 'none';
+    _vdiv.style.display = (sliceMode === 'vertical') ? 'block' : 'none';
+    updateSlice();
+  };
+  panel.querySelector('#fv-alt').oninput = function (e) {
+    sliceAlt = +e.target.value; panel.querySelector('#fv-altv').textContent = sliceAlt; updateSlice(); };
+  panel.querySelector('#fv-hdg').oninput = function (e) {
+    sliceHeading = +e.target.value; panel.querySelector('#fv-hdgv').textContent = sliceHeading + '\u00B0'; updateSlice(); };
+  panel.querySelector('#fv-off').oninput = function (e) {
+    sliceOffset = +e.target.value; panel.querySelector('#fv-offv').textContent = sliceOffset; updateSlice(); };
+
+  return { update: function (f) { if (typeof f.l === 'number') curDay = f.l; updateParticles(); updateSlice(); } };
+})();
+// ---
+
+// CAMERA SNAP PANEL
+var camPanel = null, camPanelFollowMode = false;
+var camInputs = {};
+var cam_theta_clamp = 0.01;
+var camEditing = false;
+var camCommitted = false;
+var camPopulate = null;
+var camFollowGlobal = false; // when true, offset is world-fixed (doesn't rotate with bird heading)
+
+function stackPanels() {
+  var field = document.getElementById('field-panel');
+  var camera = camPanel;
+  var sound = document.getElementById('sound-panel');
+
+  var top = 48;
+
+  if (field && field.style.display !== 'none') {
+    field.style.top = top + 'px';
+    top = field.getBoundingClientRect().bottom + 5;
+  }
+
+  if (camera && camera.style.display !== 'none') {
+    camera.style.top = top + 'px';
+    top = camera.getBoundingClientRect().bottom + 5;
+  }
+
+  if (sound && sound.style.display !== 'none') {
+    sound.style.top = top + 'px';
+  }
+}
+
+(function () {
+  var panel = document.createElement('div');
+  panel.style.cssText = 'display:none;position:fixed;right:10px;top:75px;z-index:21;background:rgba(20,24,30,.82);color:#cdd;font:12px sans-serif;padding:10px;border-radius:6px;width:210px';
+  var inputStyle = 'width:55px;background:#222;border:1px solid #444;color:#ddd;padding:2px 4px;font:11px monospace;border-radius:3px';
+  panel.innerHTML =
+    '<div style="font-weight:bold;margin-bottom:6px" id="cam-title">Camera</div>' +
+    '<div id="cam-free-section">' +
+      '<div style="margin-bottom:4px">pos (sim x,y,z)</div>' +
+      '<div style="display:flex;gap:3px;margin-bottom:6px">' +
+        '<input id="cam-px" style="' + inputStyle + '" title="x">' +
+        '<input id="cam-py" style="' + inputStyle + '" title="y">' +
+        '<input id="cam-pz" style="' + inputStyle + '" title="z">' +
+      '</div>' +
+      '<div style="margin-bottom:4px">orientation</div>' +
+      '<div style="display:flex;gap:3px;align-items:center;margin-bottom:4px">' +
+        '<span style="width:30px;text-align:right;color:#777">yaw</span>' +
+        '<input id="cam-yaw" style="' + inputStyle + ';width:70px" title="yaw (deg)">' +
+        '<span style="color:#777">°</span>' +
+      '</div>' +
+      '<div style="display:flex;gap:3px;align-items:center;margin-bottom:6px">' +
+        '<span style="width:30px;text-align:right;color:#777">pitch</span>' +
+        '<input id="cam-pitch" style="' + inputStyle + ';width:70px" title="pitch (deg)">' +
+        '<span style="color:#777">°</span>' +
+      '</div>' +
+    '</div>' +
+    '<div id="cam-follow-section" style="display:none">' +
+      '<button id="cam-lock-toggle" style="width:100%;background:#444;border:none;color:#ddd;padding:3px;cursor:pointer;border-radius:3px;font:10px sans-serif;margin-bottom:6px">lock to bird heading: on</button>' +
+      '<div style="margin-bottom:4px">orbit around bird</div>' +
+      '<div style="display:flex;gap:3px;align-items:center;margin-bottom:4px">' +
+        '<span style="width:14px;text-align:right">r</span>' +
+        '<input id="cam-or" style="' + inputStyle + ';width:70px" title="radius (distance)">' +
+      '</div>' +
+      '<div style="display:flex;gap:3px;align-items:center;margin-bottom:6px">' +
+        '<span style="width:14px;text-align:right">φ</span>' +
+        '<input id="cam-ophi" style="' + inputStyle + ';width:70px" title="azimuthal angle (deg)">' +
+        '<span style="color:#777">° azimuth</span>' +
+      '</div>' +
+      '<div style="display:flex;gap:3px;align-items:center;margin-bottom:4px">' +
+        '<span style="width:14px;text-align:right">θ</span>' +
+        '<input id="cam-otheta" style="' + inputStyle + ';width:70px" title="polar angle (deg)">' +
+        '<span style="color:#777">° polar</span>' +
+      '</div>' +
+    '</div></div>' +
+    '<button id="cam-snap" style="width:100%;background:#444;border:none;color:#ddd;padding:4px;cursor:pointer;border-radius:3px;font:11px sans-serif">snap (enter)</button>';
+  document.body.appendChild(panel);
+  panel.id = 'camera-panel';
+  camPanel = panel;
+
+  camInputs = {
+    px: panel.querySelector('#cam-px'), py: panel.querySelector('#cam-py'), pz: panel.querySelector('#cam-pz'),
+    yaw: panel.querySelector('#cam-yaw'), pitch: panel.querySelector('#cam-pitch'),
+    or: panel.querySelector('#cam-or'), otheta: panel.querySelector('#cam-otheta'), ophi: panel.querySelector('#cam-ophi'),
+  };
+
+  Object.values(camInputs).forEach(function (inp) {
+    inp.addEventListener('focus', function () {
+      camEditing = true;
+      camCommitted = false;
+    });
+
+    inp.addEventListener('blur', function () {
+      camEditing = false;
+      if (!camCommitted) {
+        if (camPanelFollowMode) camSyncFollow();
+        else populateInputs();
+      }
+      camCommitted = false;
+    });
+  });
+
+  function populateInputs() {
+    if (followBird >= 0) {
+      camPanelFollowMode = true;
+      panel.querySelector('#cam-free-section').style.display = 'none';
+      panel.querySelector('#cam-follow-section').style.display = 'block';
+      panel.querySelector('#cam-title').textContent = 'Camera (following bird ' + followBird + ')';
+      camSyncFollow();
+    } else {
+      camPanelFollowMode = false;
+      panel.querySelector('#cam-free-section').style.display = 'block';
+      panel.querySelector('#cam-follow-section').style.display = 'none';
+      panel.querySelector('#cam-title').textContent = 'Camera';
+      var cp = camera.position;
+      camInputs.px.value = cp.x.toFixed(2);
+      camInputs.py.value = cp.z.toFixed(2);
+      camInputs.pz.value = cp.y.toFixed(2);
+      camInputs.yaw.value = wrapDeg(camera.rotation.y * 180 / Math.PI).toFixed(2);
+      camInputs.pitch.value = wrapDeg(camera.rotation.x * 180 / Math.PI).toFixed(2);
+    }
+  }
+
+  camPopulate = populateInputs;
+
+  panel.querySelector('#cam-lock-toggle').onclick = function () {
+    camFollowGlobal = !camFollowGlobal;
+    this.textContent = 'lock to bird heading: ' + (camFollowGlobal ? 'off' : 'on');
+  };
+
+  function snapCamera() {
+    if (camPanelFollowMode && followBird >= 0) {
+      var nr = parseFloat(camInputs.or.value);
+      var nt = parseFloat(camInputs.otheta.value);
+      var np = parseFloat(camInputs.ophi.value);
+      if (!isNaN(nr)) followR = nr;
+      if (!isNaN(nt)) followTheta = nt * Math.PI / 180;
+      if (!isNaN(np)) followPhi = np * Math.PI / 180;
+      followTheta = Math.max(cam_theta_clamp, Math.min(Math.PI - cam_theta_clamp, followTheta));
+    } else {
+      // free camera: cartesian position + yaw/pitch orientation
+      var px = parseFloat(camInputs.px.value), py = parseFloat(camInputs.py.value), pz = parseFloat(camInputs.pz.value);
+      if (!isNaN(px)) camera.position.x = px;
+      if (!isNaN(py)) camera.position.z = py; // sim y -> three z
+      if (!isNaN(pz)) camera.position.y = pz; // sim z -> three y
+      var sy = parseFloat(camInputs.yaw.value);
+      var sp = parseFloat(camInputs.pitch.value);
+      if (!isNaN(sy)) camera.rotation.y = sy * Math.PI / 180;
+      if (!isNaN(sp)) camera.rotation.x = sp * Math.PI / 180;
+    }
+  }
+
+  // CAMERA button toggle
+  var btn = document.getElementById('btn-camera');
+  btn.onclick = function () {
+    var show = panel.style.display === 'none';
+    panel.style.display = show ? 'block' : 'none';
+    btn.classList.toggle('on', show);
+    if (show) {
+      populateInputs();
+    }
+    stackPanels();
+  };
+
+  // snap on button click or Enter press
+  panel.querySelector('#cam-snap').onclick = function () {
+    snapCamera();
+    camCommitted = true;
+  };
+  Object.values(camInputs).forEach(function (inp) {
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        snapCamera();
+        camCommitted = true;
+        camEditing = false;
+        inp.blur();
+      }
+    });
+  });
+})();
+
+// helper called from updateCamera follow-mode to keep panel in sync
+function camSyncFollow() {
+  camInputs.or.value = followR.toFixed(2);
+  camInputs.otheta.value = (followTheta * 180 / Math.PI).toFixed(2);
+  camInputs.ophi.value = (followPhi * 180 / Math.PI).toFixed(2);
+}
+
+// bird colors
+const STATE_COL = [
+  [0.30, 0.69, 0.31], // forage = green
+  [0.13, 0.59, 0.95], // transit = blue
+  [1.00, 0.60, 0.00], // murmuration = orange
+  [1.00, 0.00, 1.00], // descent = magenta 
+  [0.96, 0.26, 0.21], // roost = red
+];
+
+function getColor(i, f) {
+  if (colorMode === 'state') {
+    return STATE_COL[f.s[i]] || STATE_COL[0];
+  }
+  return STATE_COL[f.s[i]] || STATE_COL[0];
+}
+
+// bird heading in Three.js coords (horizontal), with fallback to lastHeadings
+function getBirdHeading(idx) {
+  if (D.frames.length === 0) return { x: 0, z: -1 };
+  var f = D.frames[frame];
+  var ix = idx * 3;
+  var vx = f.v[ix], vy = f.v[ix+1];
+  var hlen = Math.sqrt(vx*vx + vy*vy);
+  if (hlen > 0.1) return { x: vx/hlen, z: vy/hlen }; // three.x=sim.x, three.z=sim.y
+  var lh = lastHeadings[idx];
+  var llen = Math.sqrt(lh.x*lh.x + lh.y*lh.y);
+  if (llen > 0.01) return { x: lh.x/llen, z: lh.y/llen };
+  return { x: 0, z: -1 };
+}
+
+function pickNearestBird() {
+  if (!birds || D.frames.length === 0) return;
+  const f = D.frames[frame];
+  const p = f.p;
+  const camPos = camera.position;
+  let bestDist = Infinity;
+  let bestIdx = -1;
+
+  for (let i = 0; i < D.n_birds; i++) {
+    const ix = i * 3;
+    // sim coords -> three coords
+    const dx = p[ix] - camPos.x;
+    const dy = p[ix+2] - camPos.y; // sim z -> three y
+    const dz = p[ix+1] - camPos.z; // sim y -> three z
+    const dist = dx*dx + dy*dy + dz*dz;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+
+  followBird = bestIdx;
+  // decompose current camera offset into bird-relative spherical so camera doesn't jump
+  if (bestIdx >= 0) {
+    const ix = bestIdx * 3;
+    var wox = camPos.x - p[ix];
+    var woy = camPos.y - p[ix+2];
+    var woz = camPos.z - p[ix+1];
+    // project world offset into bird-local frame
+    var fwdX, fwdZ, rgtX, rgtZ;
+    if (camFollowGlobal) {
+      fwdX = 0; fwdZ = -1; rgtX = 1; rgtZ = 0;
+    } else {
+      var h = getBirdHeading(bestIdx);
+      fwdX = h.x; fwdZ = h.z;
+      rgtX = -h.z; rgtZ = h.x;
+    }
+    var behindComp = -(wox * fwdX + woz * fwdZ); // dot(offset, -forward)
+    var rightComp = wox * rgtX + woz * rgtZ;
+    var upComp = woy;
+    followR = Math.sqrt(behindComp*behindComp + rightComp*rightComp + upComp*upComp);
+    followTheta = Math.acos(upComp / Math.max(followR, 0.01));
+    followPhi = Math.atan2(rightComp, behindComp);
+    followTheta = Math.max(cam_theta_clamp, Math.min(Math.PI - cam_theta_clamp, followTheta));
+  }
+  console.log('Following bird ' + bestIdx);
+}
+
+function setFrame(fi) {
+
+  frame = fi;
+  const f = D.frames[fi];
+  const N = D.n_birds;
+  const p = f.p, v = f.v;
+
+  // birds may not be loaded yet (GLB is async)
+  if (!birds) return;
+
+  let sx=0, sy=0, sz=0;
+  const _vocalOpen = BirdSound.getVocalOpen ? BirdSound.getVocalOpen() : null;
+
+  for (let i = 0; i < N; i++) {
+    const ix = i*3;
+    // sim (x,y,z) -> three (x,z,y) i.e. sim Z-up = three Y-up
+    const groundLift = (f.s[i] === 0 || f.s[i] === 4) ? 0.06 : 0.0; // so bird mesh doesn't sink into surface
+    _obj.position.set(p[ix], p[ix+2] + groundLift, p[ix+1]);
+
+    const vx=v[ix], vy=v[ix+1], vz=v[ix+2];
+    const spd = Math.sqrt(vx*vx+vy*vy+vz*vz);
+    // flare = nose-up pitch applied during descent, ramps 0->1 as speed drops 10->3 m/s
+    // computed once here, used for both the body orientation and the head's shader compensation
+    const flareAmount = (f.s[i] === 3)
+      ? Math.min(1.0, Math.max(0.0, (10.0 - spd) / 7.0))
+      : 0.0;
+    const flareRad = 0.6 * flareAmount; // 0.6 rad (roughly 34deg) at full flare
+
+    const orientThresh = (f.s[i] === 0) ? 0.05 : 0.5; // orient body to face dir of forage hops
+    if (spd > orientThresh) {
+      let lookVx = vx, lookVy = vy, lookVz = vz;
+      if (spd < 3.0) lookVz *= 0.2;
+
+      // forward direction in Three.js coords (sim x,y,z -> three x,z,y)
+      _fwd.set(lookVx, lookVz, lookVy).normalize();
+
+      // right = forward × worldUp
+      _right.crossVectors(_fwd, _worldUp);
+      if (_right.lengthSq() < 0.001) _right.set(1, 0, 0);
+      _right.normalize();
+
+      // up = right × forward
+      _up.crossVectors(_right, _fwd);
+
+      // Three.js objects face -Z, so +Z column = -forward
+      _rotMat.makeBasis(_right, _up, _fwd2.copy(_fwd).negate());
+      _obj.quaternion.setFromRotationMatrix(_rotMat);
+
+      // apply bank as rotation around local forward axis (smoothed to avoid visual jitter)
+      {
+        // const targetBank = (f.b && f.s[i] >= 1 && f.s[i] < 4) ? f.b[i] * 0.5 : 0;
+        const targetBank = (f.b && f.s[i] >= 1 && f.s[i] < 4) ? -f.b[i] * 0.5 : 0;
+        // step only when the frame advances... redraws of the same frame (state rim toggle, pause) used to roll the bird a bit more each time, this fixes it
+        if (fi !== lastBankFrame) smoothedBank[i] += (targetBank - smoothedBank[i]) * 0.2;
+        if (Math.abs(smoothedBank[i]) > 0.001) {
+          _bankQuat.setFromAxisAngle(_fwd, smoothedBank[i]);
+          _obj.quaternion.premultiply(_bankQuat);
+        }
+      }
+
+      // DESCENT flare = pitch the whole bird nose-up toward a fixed world attitude as it slows
+      // without this, the bird stays aligned to its steep descent velocity and dives in nose-first
+      // _right is the pitch axis (world-horizontal, perpendicular to heading)
+      if (flareAmount > 0.01) {
+        _flareQuat.setFromAxisAngle(_right, 0.6); // full nose-up orientation
+        _tmpQuat.copy(_obj.quaternion).premultiply(_flareQuat);
+        _obj.quaternion.slerp(_tmpQuat, flareAmount); // blend current -> flared by flareAmount
+      }
+
+      lastHeadings[i] = { x: lookVx, y: lookVy, z: 0 };
+    } else {
+      // roosted = face last horizontal heading, no bank
+      const lh = lastHeadings[i];
+      _fwd.set(lh.x, 0, lh.y).normalize();
+      if (_fwd.lengthSq() > 0.001) {
+        _right.crossVectors(_fwd, _worldUp).normalize();
+        _up.crossVectors(_right, _fwd);
+        _rotMat.makeBasis(_right, _up, _fwd2.copy(_fwd).negate());
+        _obj.quaternion.setFromRotationMatrix(_rotMat);
+      }
+    }
+
+    // NOTE: compose matrix directly (bypasses updateMatrix which may not use quaternion)
+    _obj.matrix.compose(_obj.position, _obj.quaternion, _scaleOne);
+    birds.setMatrixAt(i, _obj.matrix);
+
+    // body lightness from energy -> packed into color.r, read as Oklab L in shader
+    // low energy = darker bird, range matches shader AFFECT_L (0.45 to 0.73)
+    // color.gb carry this bird's atlas tile origin (constant per bird, zeros if no atlas)
+    const e = f.e ? f.e[i] : 0.8;
+    const Lval = 0.45 + e * (0.73 - 0.45);
+    birdGeo.attributes.instanceColor.setXYZ(i, Lval, tileOrigin[i*2], tileOrigin[i*2+1]);
+
+    // packed extras: [flareAngle, valence, arousal, beakOpen]
+    const _open = (_vocalOpen && i < _vocalOpen.length) ? _vocalOpen[i] : 0;
+    if (extraArr) {
+      extraArr[i*4]   = flareRad;                // descent flare (>=0)
+      extraArr[i*4+1] = (f.va ? f.va[i] : 0.0);  // valence
+      extraArr[i*4+2] = (f.ar ? f.ar[i] : 0.0);  // arousal
+      extraArr[i*4+3] = _open;                   // sound-driven beak open (>=0)
+    }
+
+    // rim shows behavioral state when enabled, else neutral (no rim)
+    if (rimColorArr) {
+      if (rimOn) {
+        const rc = STATE_COL[f.s[i]] || STATE_COL[0];
+        rimColorArr[i*3] = rc[0]; rimColorArr[i*3+1] = rc[1]; rimColorArr[i*3+2] = rc[2];
+      } else {
+        rimColorArr[i*3] = 0; rimColorArr[i*3+1] = 0; rimColorArr[i*3+2] = 0;
+      }
+    }
+
+    // per-instance state data for shader
+    const bankAngle = smoothedBank[i]; // already smoothed above
+    const verticalVel = f.v ? f.v[ix+2] : 0;
+    stateDataArr[i*4]   = f.s[i]; // behavioral state
+    stateDataArr[i*4+1] = bankAngle; // bank angle
+    stateDataArr[i*4+2] = spd; // speed
+    stateDataArr[i*4+3] = verticalVel; // vertical velocity for glide detection
+
+    if (spd > 0.1) { sx+=vx/spd; sy+=vy/spd; sz+=vz/spd; }
+
+  }
+  lastBankFrame = fi;
+  birds.instanceMatrix.needsUpdate = true;
+  birdGeo.attributes.instanceColor.needsUpdate = true;
+  birdGeo.attributes.stateData.needsUpdate = true;
+  if (birdGeo.attributes.rimColor) birdGeo.attributes.rimColor.needsUpdate = true;
+  if (birdGeo.attributes.extra) birdGeo.attributes.extra.needsUpdate = true;
+
+  // food field heatmap
+  if (typeof updateFoodTextures === 'function') updateFoodTextures(fi);
+
+  // wind particles + field slice
+  FieldViz.update(f);
+  
+  // feed this frame to the sound engine
+  BirdSound.onFrame(f, followBird, fi);
+
+  // predator
+  if (f.pred && f.pred[2] > -50) {
+    predator.visible = true;
+    predator.position.set(f.pred[0], f.pred[2], f.pred[1]);
+  } else {
+    predator.visible = false;
+  }
+
+  // sky color
+  if (f.l !== undefined) {
+    renderer.setClearColor(new THREE.Color(
+      0.08 + f.l * 0.22,
+      0.10 + f.l * 0.28,
+      0.18 + f.l * 0.32
+    ));
+  }
+
+  // HUD
+  const phi = Math.sqrt(sx*sx+sy*sy+sz*sz)/N;
+  document.getElementById('h-frame').textContent = fi;
+  // time-of-day
+  if (D.dt != null && D.n_days != null) {
+    var dayLen = (D.n_frames * D.dt) / Math.max(D.n_days, 1e-6);
+    var phase = ((fi * D.dt / dayLen) + (D.day_phase_start || 0)) % 1.0;
+    var hrs24 = phase * 24;
+    var hh = Math.floor(hrs24), mm = Math.floor((hrs24 - hh) * 60);
+    document.getElementById('h-tod').textContent = (hh<10?'0':'') + hh + ':' + (mm<10?'0':'') + mm;
+  }
+  document.getElementById('timeline').value = fi;
+}
+
+// camera movement (WASD + arrows)
+function updateCamera(dt) {
+
+// re-populate camera panel when follow mode changes (F / Escape)
+if (camPanel && camPanel.style.display !== 'none' && camPopulate) {
+  var nowFollowing = followBird >= 0;
+  if (nowFollowing !== camPanelFollowMode) {
+    camPopulate();
+    stackPanels();
+  }
+}
+
+// const moveSpeed = 80 * dt;
+const moveSpeed = (keys['ShiftLeft'] ? (shiftSlow ? 3 : 100) : 25) * dt; // left shift = move speed
+
+    // if following a bird, lock camera to track it (bird-relative spherical)
+    if (followBird >= 0 && D.frames.length > 0) {
+    const f = D.frames[frame];
+    const p = f.p;
+    const ix = followBird * 3;
+    const bx = p[ix], by = p[ix+2], bz = p[ix+1]; // bird pos in Three.js coords
+
+    const orbitSpeed = (keys['ShiftLeft'] ? (shiftSlow ? 0.3 : 4.0) : 1.5) * dt;
+    var lookSp = orbitSpeed * (keys['ShiftRight'] ? 0.35 : 1.0);
+
+    // orbital controls modify bird-relative spherical directly
+    if (keys['KeyW']) followR = Math.max(0.2, followR - moveSpeed * 0.5);
+    if (keys['KeyS']) followR += moveSpeed * 0.5;
+    if (keys['KeyL'])      followPhi -= lookSp;
+    if (keys['Quote'])     followPhi += lookSp;
+    if (keys['KeyP'])      followTheta = Math.max(cam_theta_clamp, followTheta - lookSp);
+    if (keys['Semicolon']) followTheta = Math.min(Math.PI - cam_theta_clamp, followTheta + lookSp);
+    if (keys['KeyA']) followPhi -= orbitSpeed;
+    if (keys['KeyD']) followPhi += orbitSpeed;
+    if (keys['KeyQ']) followTheta = Math.max(cam_theta_clamp, followTheta - orbitSpeed);
+    if (keys['KeyE']) followTheta = Math.min(Math.PI - cam_theta_clamp, followTheta + orbitSpeed);
+
+    // convert bird-relative spherical to world offset: when locked to heading, rotate with bird / when unlocked, use fixed world axes
+    var fwdX, fwdZ, rgtX, rgtZ;
+    if (camFollowGlobal) {
+      fwdX = 0; fwdZ = -1; rgtX = 1; rgtZ = 0; // fixed world axes i.e. behind = -z, right = +x
+    } else {
+      var h = getBirdHeading(followBird);
+      fwdX = h.x; fwdZ = h.z;
+      rgtX = -h.z; rgtZ = h.x;
+    }
+    var behindComp = followR * Math.sin(followTheta) * Math.cos(followPhi);
+    var rightComp  = followR * Math.sin(followTheta) * Math.sin(followPhi);
+    var upComp     = followR * Math.cos(followTheta);
+    // world offset = behind*(-forward) + right*(right) + up*(0,1,0)
+    followOffset.set(
+      -fwdX * behindComp + rgtX * rightComp,
+      upComp,
+      -fwdZ * behindComp + rgtZ * rightComp
+    );
+
+    camera.position.set(bx + followOffset.x, by + followOffset.y, bz + followOffset.z);
+    camera.lookAt(bx, by, bz);
+
+    // HUD
+    document.getElementById('h-cam').textContent =
+      'bird ' + followBird +
+      '  r=' + followR.toFixed(2) +
+      ' φ=' + wrapDeg(followPhi * 180 / Math.PI).toFixed(2) + '°' +
+      ' θ=' + (followTheta * 180 / Math.PI).toFixed(2) + '°';
+    if (camPanel && camPanel.style.display !== 'none' && camPanelFollowMode && !camEditing) {
+      camSyncFollow();
+    }
+    return; // skip normal camera controls
+  }
+
+  const rotSpeed = 1.5 * dt * (keys['ShiftRight'] ? 0.35 : 1.0); // right shift = slow look
+
+  // get camera forward/right in world space (projected to horizontal)
+  // i.e. convert to flat ground-level movement
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward);
+  const right = new THREE.Vector3();
+  right.crossVectors(forward, camera.up).normalize();
+  const flatForward = new THREE.Vector3(forward.x, 0, forward.z).normalize();
+  const flatRight = new THREE.Vector3(right.x, 0, right.z).normalize();
+
+  // translate = WASD
+  if (keys['KeyW']) camera.position.addScaledVector(flatForward, moveSpeed);
+  if (keys['KeyS']) camera.position.addScaledVector(flatForward, -moveSpeed);
+  if (keys['KeyD']) camera.position.addScaledVector(flatRight, moveSpeed);
+  if (keys['KeyA']) camera.position.addScaledVector(flatRight, -moveSpeed);
+  if (keys['KeyQ']) camera.position.y -= moveSpeed;
+  if (keys['KeyE']) camera.position.y += moveSpeed;
+
+  // pan/tilt camera = P L ; '  (right shift slows, via rotSpeed)
+  if (keys['KeyL'])      camera.rotation.y += rotSpeed;
+  if (keys['Quote'])     camera.rotation.y -= rotSpeed;
+  if (keys['KeyP'])      camera.rotation.x += rotSpeed;
+  if (keys['Semicolon']) camera.rotation.x -= rotSpeed;
+
+  // clamp pitch
+  camera.rotation.x = Math.max(-Math.PI/2.2, Math.min(Math.PI/2.2, camera.rotation.x));
+
+  const cp = camera.position;
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  document.getElementById('h-cam').textContent =
+    cp.x.toFixed(2) + ',' + cp.z.toFixed(2) + ',' + cp.y.toFixed(2) +
+    ' yaw=' + wrapDeg(camera.rotation.y * 180 / Math.PI).toFixed(2) + '°' +
+    ' pitch=' + wrapDeg(camera.rotation.x * 180 / Math.PI).toFixed(2) + '°';
+  // sync camera-panel inputs if panel is open in free mode
+  if (camPanel && camPanel.style.display !== 'none' && !camPanelFollowMode && !camEditing) {
+    camInputs.px.value = cp.x.toFixed(2);
+    camInputs.py.value = cp.z.toFixed(2);
+    camInputs.pz.value = cp.y.toFixed(2);
+    camInputs.yaw.value = wrapDeg(camera.rotation.y * 180 / Math.PI).toFixed(2);
+    camInputs.pitch.value = wrapDeg(camera.rotation.x * 180 / Math.PI).toFixed(2);
+  }
+}
+
+// playback controls
+function togglePlay() {
+  playing = !playing;
+  document.getElementById('btn-play').textContent = playing ? 'pause' : 'play';
+}
+function stepFrame(dir) {
+  frame = Math.max(0, Math.min(D.n_frames-1, frame+dir));
+  setFrame(frame);
+}
+
+document.getElementById('btn-play').addEventListener('click', togglePlay);
+document.getElementById('btn-fast').addEventListener('click', () => {
+  speed = Math.min(speed*2, 16);
+  document.getElementById('spd').textContent = speed+'x';
+});
+document.getElementById('btn-slow').addEventListener('click', () => {
+  speed = Math.max(speed/2, 0.25);
+  document.getElementById('spd').textContent = speed+'x';
+});
+document.getElementById('timeline').addEventListener('input', e => {
+  setFrame(parseInt(e.target.value));
+});
+
+// state rim toggle (rimOn declared earlier, before loadBirdModel)
+document.getElementById('btn-rim').addEventListener('click', () => {
+  rimOn = !rimOn;
+  const btn = document.getElementById('btn-rim');
+  btn.textContent = 'state rim: ' + (rimOn ? 'on' : 'off');
+  btn.classList.toggle('on', rimOn);
+  setFrame(frame);
+});
+
+// INIT
+document.getElementById('h-birds').textContent = D.n_birds;
+document.getElementById('h-total').textContent = D.n_frames;
+document.getElementById('timeline').max = D.n_frames - 1;
+setFrame(0);
+
+// MAIN LOOP
+function animate(t) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((t - lastT) / 1000, 0.1);
+  lastT = t;
+
+  if (playing) {
+    accum += dt * 20 * speed;
+    while (accum >= 1) {
+      frame++;
+      accum -= 1;
+      if (frame >= D.n_frames) frame = 0;
+    }
+    setFrame(frame);
+  }
+
+  updateCamera(dt);
+  if (birdMat) birdMat.uniforms.uTime.value = t * 0.001;
+  renderer.render(scene, camera);
+}
+
+BirdSound.init(D, THREE, Tone); // build the sound button and panel
+animate(0);
+
+</script>
+</body>
+</html>

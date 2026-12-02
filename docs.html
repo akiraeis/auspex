@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Project Documentation</title>
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font: 15px/1.7 system-ui, sans-serif;
+      color: #ccc;
+      background: #111;
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 40px 24px 120px;
+    }
+    h1 { font-size: 24px; margin-bottom: 8px; }
+    h2 { font-size: 18px; margin: 40px 0 10px; border-top: 1px solid #333; padding-top: 14px; }
+    h3 { font-size: 15px; margin: 20px 0 6px; }
+    h4 { font-size: 14px; margin: 14px 0 4px; color: #888; }
+    p, li { margin-bottom: 8px; }
+    ul, ol { padding-left: 20px; }
+    a { color: #8ab4f8; }
+    code, pre {
+      font: 13px/1.5 monospace;
+      background: #1a1a1a;
+      border-radius: 3px;
+    }
+    code { padding: 1px 5px; }
+    pre { padding: 10px 14px; overflow-x: auto; margin: 8px 0 16px; }
+    table { border-collapse: collapse; width: 100%; margin: 8px 0 16px; font-size: 14px; }
+    th, td { border: 1px solid #333; padding: 6px 10px; text-align: left; }
+    th { background: #1a1a1a; }
+    hr { border: none; border-top: 1px solid #333; margin: 40px 0; }
+</style>
+</head>
+<body>
+
+<h1>Urban Birds Project Documentation</h1>
+
+<!-- new section -->
+
+<h2 id="toc-heading">Contents</h2>
+<div id="toc">
+<ul>
+  <li><a href="#quickstart">Quick Start</a></li>
+  <li><a href="#structure">File Tree</a></li>
+  <li><a href="#state">Simulation State</a></li>
+  <li><a href="#config">sim/config.py</a></li>
+  <li><a href="#neighbors">sim/neighbors.py</a></li>
+  <li><a href="#forces">sim/forces.py</a></li>
+  <li><a href="#states">sim/states.py</a></li>
+  <li><a href="#wind">sim/wind.py</a></li>
+  <li><a href="#environment">sim/environment.py</a></li>
+  <li><a href="#sites">sim/sites.py</a></li>
+  <li><a href="#predator">sim/predator.py</a></li>
+  <li><a href="#foraging">sim/foraging.py</a></li>
+  <li><a href="#routing">sim/routing.py</a></li>
+  <li><a href="#world-gen">sim/world_gen.py</a></li>
+  <li><a href="#integrator">sim/integrator.py</a></li>
+  <li><a href="#metrics-lib">analysis/metrics_lib.py</a></li>
+  <li><a href="#empirical-refs">analysis/empirical_refs.py</a></li>
+  <li><a href="#compute-metrics">analysis/compute_metrics.py</a></li>
+  <li><a href="#run">scripts/run_sim.py</a></li>
+  <li><a href="#export">scripts/export_web.py</a></li>
+  <li><a href="#bake-atlas">scripts/bake_atlas.py</a></li>
+  <li><a href="#bake-feathers">scripts/bake_feathers.py</a></li>
+  <li><a href="#optimize-params">scripts/optimize_params.py</a></li>
+  <li><a href="#viewer-html">vis/viewer.html</a></li>
+  <li><a href="#bird-sound">vis/bird_sound.js</a></li>
+  <li><a href="#gltf-loader">vis/GLTFLoader.js</a></li>
+</ul>
+</div>
+
+<!-- new section -->
+<h2 id="quickstart">Quick Start</h2>
+<pre>
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+
+# run simulation
+python3 scripts/run_sim.py --wind_mode scaled --n_birds 500
+
+# tune parameters against STARFLAG metrics
+python3 -u scripts/optimize_params.py --n-birds 300 --sim-seconds 70 --max-iter 150 --pop-size 10 --n-seeds 3 2>&1 | tee data/optimize_robust.txt
+
+# view in browser (opens HTML)
+python3 scripts/export_web.py data/runs/latest.npz # writes vis/viewer_output.html
+</pre>
+
+<!-- new section -->
+<h2 id="structure">File Structure</h2>
+<pre>
+bird-flock/
+├── sim/                          # core simulation
+│   ├── __init__.py               #   
+│   ├── config.py                 #   all tunable parameters
+│   ├── neighbors.py              #   topological neighbors
+│   ├── forces.py                 #   e.g. flock forces, roost, environment response
+│   ├── states.py                 #   bird behavioral states
+│   ├── wind.py                   #   wind field interface
+│   ├── environment.py            #   pollution, noise, etc scalar fields
+│   ├── sites.py                  #   site drape heightmaps (roost/forage)
+│   ├── predator.py               #   predator agent + evasion force
+│   ├── foraging.py               #   foraging terrestrial mechanics
+│   ├── routing.py                #   wave-based routing
+│   ├── world_gen.py              #   optional automatic roost/forage placement from geometry
+│   └── integrator.py             #   main step function (flight physics, affective states)
+│                                 #
+├── analysis/                     # STARFLAG validation and metrics
+│   ├── __init__.py               #
+│   ├── metrics_lib.py            #   library of STARFLAG metrics 
+│   ├── empirical_refs.py         #   STARFLAG reference values and target ranges
+│   └── compute_metrics.py        #   compute metrics from saved .npz runs
+│                                 #
+├── scripts/                      # general scripts
+│   ├── run_sim.py                #   main entry point i.e. configure, run, save
+│   ├── export_web.py             #   export .npz to web viewer (embedded sim)
+│   ├── bake_atlas.py             #   pattern atlas from identity traits
+│   ├── bake_feathers.py          #   bird plumage atlas from identity traits
+│   └── optimize_params.py        #   parameter optimization against STARFLAG metrics
+│                                 #
+├── vis/                          # visualization
+│   ├── __init__.py               #
+│   ├── viewer.html               #   simulation viewer (a template used by export_web.py)
+│   ├── bird_sound.js             #   birdsong sound engine
+│   ├── GLTFLoader.js             #   Three.js GLTF/GLB model loader
+│   ├── bird.glb                  #   bird mesh
+│   ├── three.min.js              #   Three.js r128 (local copy)
+│   ├── tone.min.js               #   Tone.js audio library (local copy)
+│   ├── soloist.wav               #   followed-bird voice samples (Pixabay Content License)
+│   ├── background_lo.wav         #   low background voice sample (Pixabay Content License)
+│   └── background_hi.wav         #   high background voice sample (Pixabay Content License)
+│                                 #
+├── data/
+│   ├── sample_wind.npz           #   sample South Kensington geometry + SCALED wind field
+│   └── runs/                     #   simulation outputs (.npz), created on first run
+├── requirements.txt              # e.g. numpy, scipy, matplotlib, etc
+└── docs.html                     # usage and documentation
+</pre>
+
+<!-- new section -->
+<h2 id="state">Simulation State</h2>
+<p>The complete state at any timestep is given by a Python dict</p>
+<pre>
+{
+    'pos':             np.ndarray (N, 3)      # positions in meters, Z = up
+    'vel':             np.ndarray (N, 3)      # airspeed (not ground speed) in m/s
+    'bank':            np.ndarray (N,)        # roll angle in radians
+    'bstate':          np.ndarray (N,) int    # behavioral state 0-4
+    'energy':          np.ndarray (N,)        # 0.0 (exhausted) to 1.0 (rested)
+    'valence':         np.ndarray (N,)        # -1.0 (negative) to 1.0 (positive affect)
+    'arousal':         np.ndarray (N,)        # 0.0 (calm) to 1.0 (activated)
+    'forage_site':     np.ndarray (N,) int    # assigned forage site index (-1 = none)
+    'wave_rand':       np.ndarray (N,)        # per-bird random offset for dawn wave departure
+    'outbound':        np.ndarray (N,) bool   # True = heading away from roost toward forage site
+    'food_fields':     list of dict           # 2D food density grids per forage site
+    'forage_heading':  np.ndarray (N,)        # current foraging walk heading (radians)
+    'forage_mode':     np.ndarray (N,) int    # 0 = extensive (searching), 1 = intensive (exploiting)
+    'forage_giveup':   np.ndarray (N,) int    # foodless hops in a row (giving-up counter)
+    'forage_dwell':    np.ndarray (N,)        # seconds until next hop
+    'forage_hop_timer':np.ndarray (N,)        # seconds left in current hop (0 = not hopping)
+    'traits':          dict of np.ndarray     # per-bird individual trait values (energy_drain_rate, etc.)
+    'identity':        dict of np.ndarray     # per-bird normalized identity features (for atlas/viewer)
+    'rng':             np.random.RandomState  # RNG carried for reproducibility
+    'time':            float                  # simulation time in seconds
+}
+</pre>
+<div class="note">which acts as the single source of truth.</div>
+
+<!-- new section -->
+<h2 id="config">sim/config.py</h2>
+<p>Single <code>@dataclass</code> (<code>SimConfig</code>) holding every tunable parameter, plus module-level constants. Override via constructor e.g. <code>SimConfig(n_birds=2000)</code> or CLI flags.</p>
+
+<h3>Module-level constants</h3>
+
+<p><code>INDIVIDUAL_TRAITS</code> = per-bird trait sampling. Each entry is <code>(spread_as_fraction_of_mean, clip_min, clip_max)</code>:</p>
+<table>
+<tr><th>Trait</th><th>Spread</th><th>Clip</th><th>Notes</th></tr>
+<tr><td><code>energy_drain_rate</code></td><td>0.15</td><td>[0.001, 0.05]</td><td>how fast this bird tires</td></tr>
+<tr><td><code>valence_disposition</code></td><td>0.20</td><td>[0.4, 1.6]</td><td>disposition: &gt;1 optimistic (feels bad stimuli less, recovers faster), &lt;1 pessimistic</td></tr>
+<tr><td><code>arousal_excitability</code></td><td>0.20</td><td>[0.3, 2.0]</td><td>jumpiness: how much arousal spikes at anything</td></tr>
+</table>
+
+<p><code>AFFECT_GAINS</code> = per-influence <code>(d_valence, d_arousal)</code> pairs. Valence is signed (negative = bad), arousal is unsigned magnitude:</p>
+<table>
+<tr><th>Influence</th><th>d_valence</th><th>d_arousal</th><th>Notes</th></tr>
+<tr><td><code>predator</code></td><td>-1.0</td><td>1.0</td><td>predator threat = very bad, very activating</td></tr>
+<tr><td><code>pollution</code></td><td>-0.6</td><td>0.3</td><td>bad air = negative, mildly activating</td></tr>
+<tr><td><code>noise</code></td><td>-0.4</td><td>0.3</td><td>noise = a bit negative, mildly activating</td></tr>
+<tr><td><code>low_energy</code></td><td>-0.5</td><td>0.0</td><td>energy depletion = negative valence, not arousing</td></tr>
+<tr><td><code>maneuvering</code></td><td>0.0</td><td>0.6</td><td>hard steering = activating, sign-neutral</td></tr>
+<tr><td><code>flock_turbulence</code></td><td>0.0</td><td>0.5</td><td>being jostled = activating</td></tr>
+<tr><td><code>calm_baseline</code></td><td>+0.15</td><td>0.0</td><td>mild positive pull when nothing is wrong</td></tr>
+</table>
+
+<p>Oklab mapping ranges = affective state to color, used by the viewer fragment shader:</p>
+<table>
+<tr><th>Constant</th><th>Range</th><th>Meaning</th></tr>
+<tr><td><code>VALENCE_A_RANGE</code></td><td>(0.13, -0.05)</td><td>valence → Oklab a: -1 (bad) = red, +1 (good) = green</td></tr>
+<tr><td><code>AROUSAL_B_RANGE</code></td><td>(-0.09, 0.09)</td><td>arousal → Oklab b: 0 (calm) = blue, 1 (aroused) = yellow</td></tr>
+<tr><td><code>AFFECT_L_RANGE</code></td><td>(0.45, 0.73)</td><td>energy → Oklab L: low energy = darker body</td></tr>
+</table>
+
+<p><code>STATE_PARAMS</code> = per-state force weights and target speed. Each row is <code>[w_sep, w_ali, w_coh, w_roost, target_speed]</code>:</p>
+<table>
+<tr><th>State</th><th>w_sep</th><th>w_ali</th><th>w_coh</th><th>w_roost</th><th>speed</th></tr>
+<tr><td>FORAGE (0)</td><td>0.5</td><td>0.5</td><td>0.5</td><td>0.0</td><td>8.0</td></tr>
+<tr><td>TRANSIT (1)</td><td>0.622</td><td>1.762</td><td>0.367</td><td>1.0</td><td>14.0</td></tr>
+<tr><td>MURMURATION (2)</td><td>0.7937</td><td>0.9999</td><td>0.2341</td><td>0.4980</td><td>12.9766</td></tr>
+<tr><td>DESCENT (3)</td><td>0.3</td><td>0.3</td><td>0.5</td><td>4.0</td><td>4.0</td></tr>
+<tr><td>ROOST (4)</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td></tr>
+</table>
+
+<p>Per-state gain arrays = modulate subsystems by behavioral state (indexed 0–4):</p>
+<table>
+<tr><th>Array</th><th>FOR</th><th>TRA</th><th>MUR</th><th>DES</th><th>ROO</th><th>Purpose</th></tr>
+<tr><td><code>WIND_RESPONSE_GAIN</code></td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td><td>anemotaxis strength (currently disabled; wave routing with wind makes it obsolete)</td></tr>
+<tr><td><code>WAVE_GUIDANCE_GAIN</code></td><td>0.0</td><td>1.0</td><td>0.0</td><td>0.3</td><td>0.0</td><td>first-arrival-time navigation</td></tr>
+<tr><td><code>FIELD_RESPONSE_GAIN</code></td><td>0.0</td><td>0.0</td><td>1.0</td><td>0.6</td><td>0.0</td><td>Berdahl kinesis speed modulation</td></tr>
+</table>
+
+<p><code>FIELD_RESPONSES</code> = Berdahl orthokinesis parameters per scalar field. <code>sign</code>= +1 aversive (speed up to leave), -1 appetitive (slow down to linger). <code>gain</code>= fraction of base target speed the field adds/removes at full intensity:</p>
+<table>
+<tr><th>Field</th><th>Sign</th><th>Gain</th></tr>
+<tr><td><code>pollution</code></td><td>+1.0 (aversive)</td><td>0.5</td></tr>
+<tr><td><code>noise</code></td><td>+1.0 (aversive)</td><td>0.5</td></tr>
+</table>
+
+<h3>SimConfig fields</h3>
+
+<p><em>Simulation setup</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>n_birds</code></td><td>int</td><td>1000</td><td>number of birds</td></tr>
+<tr><td><code>dt</code></td><td>float</td><td>0.05</td><td>timestep (s) e.g. 0.05 = 20fps</td></tr>
+<tr><td><code>n_steps</code></td><td>int</td><td>4000</td><td>total timesteps</td></tr>
+<tr><td><code>seed</code></td><td>int</td><td>42</td><td>RNG seed for reproducibility</td></tr>
+<tr><td><code>enable_individuality</code></td><td>bool</td><td>True</td><td>sample per-bird traits from INDIVIDUAL_TRAITS distributions</td></tr>
+<tr><td><code>valence_disposition</code></td><td>float</td><td>1.0</td><td>mean affective disposition (per-bird sampled)</td></tr>
+<tr><td><code>arousal_excitability</code></td><td>float</td><td>1.0</td><td>mean arousal-response multiplier (per-bird sampled)</td></tr>
+<tr><td><code>start_state</code></td><td>int</td><td>1</td><td>initial behavioral state for all birds (1 = TRANSIT)</td></tr>
+</table>
+
+<p><em>Day cycle clock</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>n_days</code></td><td>float</td><td>1.75</td><td>how many days fit into the run duration i.e. day_length = (n_steps × dt) / n_days</td></tr>
+<tr><td><code>day_phase_start</code></td><td>float</td><td>0.25</td><td>where in the day the sim starts: 0=midnight, 0.25=dawn, 0.5=noon, 0.75=dusk</td></tr>
+</table>
+
+<p><em>Topological interactions</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>k_neighbors</code></td><td>int</td><td>7</td><td>number of topological neighbors</td></tr>
+<tr><td><code>r_hard_sphere</code></td><td>float</td><td>0.2</td><td>collision distance (half wingspan) (m)</td></tr>
+<tr><td><code>r_separation</code></td><td>float</td><td>3.5933</td><td>outer boundary of avoidance zone (m)</td></tr>
+<tr><td><code>separation_gaussian_floor</code></td><td>float</td><td>0.0054</td><td>separation force at r_separation as fraction of max</td></tr>
+<tr><td><code>blind_angle</code></td><td>float</td><td>1.3617</td><td>rear blind cone half-angle (rad). cohesion and alignment use this, separation does not</td></tr>
+<tr><td><code>separation_mode</code></td><td>str</td><td>"multi"</td><td>'single' (H2015, closest only) or 'multi' (H2010, sum over topological neighbors)</td></tr>
+</table>
+
+<p><em>Flight physics</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>mass</code></td><td>float</td><td>0.08</td><td>bird mass (kg)</td></tr>
+<tr><td><code>cl_cd_ratio</code></td><td>float</td><td>3.3</td><td>lift-to-drag coefficient ratio C_lift/C_drag</td></tr>
+<tr><td><code>cruise_speed</code></td><td>float</td><td>8.2095</td><td>v0, speed at which lift = weight and thrust = drag (m/s)</td></tr>
+<tr><td><code>gravity</code></td><td>float</td><td>9.81</td><td>gravitational acceleration (m/s²)</td></tr>
+<tr><td><code>max_load_factor</code></td><td>float</td><td>3.0</td><td>maximum lift as multiple of weight (n = L/mg)</td></tr>
+<tr><td><code>speed_relaxation</code></td><td>float</td><td>0.8619</td><td>τ, relaxation time (s) for returning to target speed</td></tr>
+<tr><td><code>physics_sub_steps</code></td><td>int</td><td>10</td><td>physics integrated this many times per dt (reaction time: birds reassess surroundings once per dt)</td></tr>
+<tr><td><code>w_noise</code></td><td>float</td><td>0.0049</td><td>random force magnitude (N)</td></tr>
+</table>
+
+<p><em>Flight constraints</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>max_turn_rate</code></td><td>float</td><td>4.0</td><td>maximum heading change rate (rad/s)</td></tr>
+<tr><td><code>max_bank_angle</code></td><td>float</td><td>1.2</td><td>maximum roll angle (rad)</td></tr>
+<tr><td><code>v_min</code></td><td>float</td><td>2.0</td><td>minimum airspeed during flight (m/s)</td></tr>
+<tr><td><code>v_min_descent</code></td><td>float</td><td>2.0</td><td>minimum airspeed during landing flare (m/s)</td></tr>
+<tr><td><code>v_min_sustained</code></td><td>float</td><td>6.0</td><td>minimum sustained airspeed (m/s), floor for kinesis target-setting</td></tr>
+<tr><td><code>v_max</code></td><td>float</td><td>18.0</td><td>maximum airspeed (m/s)</td></tr>
+<tr><td><code>max_climb_angle</code></td><td>float</td><td>1.047</td><td>maximum flight pitch from horizontal (rad) ≈ 60°</td></tr>
+</table>
+
+<p><em>Banking dynamics</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>w_bank_in</code></td><td>float</td><td>6.7119</td><td>roll-in weight (into turn)</td></tr>
+<tr><td><code>w_bank_out</code></td><td>float</td><td>1.0291</td><td>roll-out weight (recovery to level)</td></tr>
+</table>
+
+<p><em>Wind response (anemotaxis)</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>tau_wind</code></td><td>float</td><td>0.8</td><td>timescale (s) over which a bird nulls the wind it feels; compensation strength ≈ mass/tau_wind</td></tr>
+<tr><td><code>k_wind_bail</code></td><td>float</td><td>0.5</td><td>max cross-wind steering force (N) when headwind saturates the bird's airspeed</td></tr>
+</table>
+
+<p><em>Wave routing (first-arrival-time navigation)</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>enable_wave_routing</code></td><td>bool</td><td>True</td><td>toggle wave-based navigation</td></tr>
+<tr><td><code>w_wave_guidance</code></td><td>float</td><td>1.5</td><td>steering weight for following −∇T home</td></tr>
+<tr><td><code>route_use_wind</code></td><td>bool</td><td>True</td><td>fold local wind magnitude into routing cost</td></tr>
+<tr><td><code>route_wind_static</code></td><td>bool</td><td>True</td><td>solve wind cost once at startup (habitual route rather than live-updating clairvoyance)</td></tr>
+<tr><td><code>route_use_pollution</code></td><td>bool</td><td>True</td><td>fold pollution into routing cost (prefer cleaner ways home)</td></tr>
+<tr><td><code>route_pollution_cost</code></td><td>float</td><td>2.0</td><td>strength of pollution route penalty</td></tr>
+<tr><td><code>route_use_noise</code></td><td>bool</td><td>True</td><td>fold noise into routing cost (prefer quieter ways home)</td></tr>
+<tr><td><code>route_noise_cost</code></td><td>float</td><td>0.5</td><td>strength of noise route penalty</td></tr>
+</table>
+
+<p><em>Roost</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>murmuration_entry_radius</code></td><td>float</td><td>20.0</td><td>distance from roost (m) where inbound birds switch to MURMURATION</td></tr>
+<tr><td><code>w_roost_vertical</code></td><td>float</td><td>0.3367</td><td>vertical spring force weight</td></tr>
+<tr><td><code>roost_vertical_damping</code></td><td>float</td><td>0.0097</td><td>damping coefficient for vertical oscillation</td></tr>
+<tr><td><code>roost_flight_offset</code></td><td>float</td><td>20.0</td><td>meters above roost that murmuration birds orbit at</td></tr>
+<tr><td><code>roost_altitude_band</code></td><td>float</td><td>4.4946</td><td>meters of vertical freedom before altitude spring engages</td></tr>
+<tr><td><code>roost_tanh_halfdist</code></td><td>float</td><td>50.0</td><td>distance (m) at which horizontal roost pull reaches half strength</td></tr>
+<tr><td><code>descent_slowdown_height</code></td><td>float</td><td>20.0</td><td>meters above surface where descent deceleration begins</td></tr>
+<tr><td><code>descent_flare_drag</code></td><td>float</td><td>10.0</td><td>drag multiplier at surface (more = more braking)</td></tr>
+<tr><td><code>roost_land_tolerance</code></td><td>float</td><td>0.1</td><td>meters from surface at which a descending bird lands</td></tr>
+</table>
+
+<p><em>World layout</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>world</code></td><td>dict</td><td>(see below)</td><td>all spatial features i.e. roosts, roads, point sources, forage sites</td></tr>
+</table>
+<p>The <code>world</code> dict is populated in <code>__post_init__</code>. <br>
+  1. Each roost/forage site has <code>center</code>, <code>size [L,W]</code>, <code>forward</code>, <code>normal</code>, <code>quality</code>. Roosts and forage sites are draped onto geometry via heightmaps (see sites.py).<br>
+  2. Point sources have <code>pos</code>, <code>type</code> ('pollution'/'noise'), <code>strength</code>, <code>decay</code>. <br>
+  3. Roads have <code>y</code>, <code>pollution_decay</code>, <code>noise_decay</code>. 
+</p>
+
+<p><em>Initial conditions</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>spawn_point</code></td><td>tuple</td><td>(128, -487, 27)</td><td>absolute (x, y, z) center of the spawn cluster</td></tr>
+<tr><td><code>init_flock_radius</code></td><td>float</td><td>8.0</td><td>cluster tightness (m), small = organized start</td></tr>
+<tr><td><code>min_start_alt</code></td><td>float</td><td>2.0</td><td>override for minimum starting altitude (m)</td></tr>
+</table>
+
+<p><em>Wind</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>wind_mode</code></td><td>str</td><td>"uniform"</td><td>wind model: "none", "uniform", "sinusoidal", "scaled"</td></tr>
+<tr><td><code>wind_strength</code></td><td>float</td><td>3.0</td><td>base wind speed (m/s) for simple wind models</td></tr>
+<tr><td><code>wind_direction</code></td><td>tuple</td><td>(1,0,0)</td><td>wind direction unit vector (simple modes only)</td></tr>
+<tr><td><code>scaled_wind_path</code></td><td>str</td><td>"data/sample_wind.npz"</td><td>path to precomputed wind field + geometry .npz</td></tr>
+<tr><td><code>world_generation</code></td><td>str</td><td>"off"</td><td>"off" = use config.world as given, "naive" = place roosts/forage sites automatically from geometry, "supplement" = keep manual sites and fill the remaining quota</td></tr>
+<tr><td><code>world_gen_n_roosts</code></td><td>int</td><td>1</td><td>target number of roosts for auto-generation</td></tr>
+<tr><td><code>world_gen_n_forage</code></td><td>int</td><td>3</td><td>target number of forage sites for auto-generation</td></tr>
+<tr><td><code>world_gen_min_roost_area</code></td><td>float</td><td>200.0</td><td>m², initial minimum rooftop area for a roost (halved progressively if too few are found)</td></tr>
+<tr><td><code>world_gen_min_forage_area</code></td><td>float</td><td>400.0</td><td>m², initial minimum open-ground area for a forage site (halved progressively if too few are found)</td></tr>
+<tr><td><code>scaled_wind_speed</code></td><td>float</td><td>5.0</td><td>scaling to convert non-dimensional velocities to m/s</td></tr>
+<tr><td><code>scaled_grid_origin</code></td><td>tuple</td><td>(-512,-512,0)</td><td>(x, y, z) of grid cell (0,0,0) in sim coords</td></tr>
+<tr><td><code>scaled_dt</code></td><td>float</td><td>24.0</td><td>seconds per scaled wind timestep</td></tr>
+</table>
+
+<p><em>Obstacle avoidance</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>w_building_avoidance</code></td><td>float</td><td>8.0</td><td>obstacle avoidance force weight (N)</td></tr>
+<tr><td><code>building_detection_dist</code></td><td>float</td><td>8.0</td><td>how far birds sense buildings (m)</td></tr>
+</table>
+
+<p><em>Environment &amp; predator toggles</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>enable_environment</code></td><td>bool</td><td>True</td><td>toggle environmental perception</td></tr>
+<tr><td><code>enable_predator</code></td><td>bool</td><td>False</td><td>toggle predator agent</td></tr>
+<tr><td><code>w_pollution_avoidance</code></td><td>float</td><td>1.5</td><td>how strongly birds avoid polluted areas</td></tr>
+<tr><td><code>w_noise_avoidance</code></td><td>float</td><td>0.0235</td><td>how strongly birds avoid noisy areas</td></tr>
+</table>
+
+<p><em>Energy</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>energy_drain_rate</code></td><td>float</td><td>0.01</td><td>energy lost per timestep during flight</td></tr>
+<tr><td><code>energy_drain_speed_exponent</code></td><td>float</td><td>3.0</td><td>energy cost ∝ (airspeed / v_max)^3.0 </td></tr>
+</table>
+
+<p><em>Affective states</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>tau_valence</code></td><td>float</td><td>4.0</td><td>valence relaxation time (s), slow = lingering mood</td></tr>
+<tr><td><code>tau_arousal</code></td><td>float</td><td>1.5</td><td>arousal relaxation time (s), fast = spikes then settles</td></tr>
+</table>
+
+<p><em>Light &amp; temperature</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>roost_light_threshold</code></td><td>float</td><td>0.1</td><td>light level below which roosting can begin</td></tr>
+<tr><td><code>cold_cohesion_boost</code></td><td>float</td><td>0.5</td><td>extra cohesion when temp &lt; cold_threshold</td></tr>
+<tr><td><code>cold_threshold</code></td><td>float</td><td>8.0</td><td>temperature (°C) below which cohesion boost activates</td></tr>
+</table>
+
+<p><em>Predator</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>predator_detection_radius</code></td><td>float</td><td>80.0</td><td>how far birds can see the predator (m)</td></tr>
+<tr><td><code>w_predator_avoidance</code></td><td>float</td><td>5.0</td><td>predator evasion weight (high = top priority after separation)</td></tr>
+</table>
+
+<p><em>State transitions</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>energy_roost_threshold</code></td><td>float</td><td>0.3</td><td>bird wants to roost sooner if energy below this</td></tr>
+<tr><td><code>energy_roost_sensitivity</code></td><td>float</td><td>0.5</td><td>how strongly low energy raises roost threshold</td></tr>
+<tr><td><code>energy_roost_max_boost</code></td><td>float</td><td>0.15</td><td>max threshold boost from low energy</td></tr>
+<tr><td><code>stress_roost_sensitivity</code></td><td>float</td><td>0.1</td><td>how strongly high stress raises roost threshold</td></tr>
+<tr><td><code>stress_roost_max_boost</code></td><td>float</td><td>0.1</td><td>max threshold boost from stress</td></tr>
+<tr><td><code>cold_roost_sensitivity</code></td><td>float</td><td>0.02</td><td>how strongly cold raises roost threshold</td></tr>
+<tr><td><code>cold_roost_max_boost</code></td><td>float</td><td>0.1</td><td>max threshold boost from cold</td></tr>
+<tr><td><code>roost_max_chance_per_step</code></td><td>float</td><td>0.1</td><td>maximum probability of roosting per timestep</td></tr>
+<tr><td><code>roost_chance_ramp</code></td><td>float</td><td>0.1</td><td>how quickly roost probability grows with deeper darkness</td></tr>
+<tr><td><code>lock_state</code></td><td>int</td><td>-1</td><td>if ≥ 0, update_states is a no-op (optimization lock)</td></tr>
+</table>
+
+<p><em>Dawn departure (roost → foraging)</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>dawn_light_threshold</code></td><td>float</td><td>0.1</td><td>light level at which the earliest wave leaves the roost</td></tr>
+<tr><td><code>n_dawn_waves</code></td><td>int</td><td>5</td><td>number of discrete departure waves</td></tr>
+<tr><td><code>wave_light_step</code></td><td>float</td><td>0.05</td><td>extra light needed per successive wave (later waves leave when brighter)</td></tr>
+<tr><td><code>wave_energy_bias</code></td><td>float</td><td>0.3</td><td>0–1, how strongly energy biases wave order (higher energy leaves earlier)</td></tr>
+</table>
+
+<p><em>Dusk return (foraging → roost)</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>dusk_light_threshold</code></td><td>float</td><td>0.55</td><td>base light level below which foraging birds begin returning</td></tr>
+<tr><td><code>dusk_distance_scale</code></td><td>float</td><td>200.0</td><td>reference distance (m) for full distance boost</td></tr>
+<tr><td><code>dusk_distance_boost</code></td><td>float</td><td>0.15</td><td>threshold added for birds at reference distance (farther = leave earlier)</td></tr>
+<tr><td><code>dusk_energy_bias</code></td><td>float</td><td>0.1</td><td>threshold added for a fully fed bird (well-fed = leave earlier)</td></tr>
+<tr><td><code>dusk_departure_noise</code></td><td>float</td><td>0.08</td><td>per-bird noise on threshold for natural straggle</td></tr>
+</table>
+
+<p><em>Forage &amp; area-restricted search (ARS)</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>forage_arrival_frac</code></td><td>float</td><td>0.6</td><td>outbound bird begins descent within this fraction of site's half-size</td></tr>
+<tr><td><code>forage_land_tolerance</code></td><td>float</td><td>0.2</td><td>height (m) at which a descending forage bird lands</td></tr>
+<tr><td><code>ars_dwell_time</code></td><td>float</td><td>0.5</td><td>base seconds a bird dwells between hops (randomly scaled 0.5–1.5×)</td></tr>
+<tr><td><code>ars_hop_extensive</code></td><td>float</td><td>0.6</td><td>hop distance (m) in extensive mode (long, covers ground)</td></tr>
+<tr><td><code>ars_hop_intensive</code></td><td>float</td><td>0.15</td><td>hop distance (m) in intensive mode (short, stays on patch)</td></tr>
+<tr><td><code>ars_hop_duration</code></td><td>float</td><td>0.3</td><td>seconds per hop (ballistic arc)</td></tr>
+<tr><td><code>ars_hop_height</code></td><td>float</td><td>0.12</td><td>peak height (m) of the hop arc</td></tr>
+<tr><td><code>ars_turn_extensive</code></td><td>float</td><td>0.3</td><td>hop-turn σ (rad) in extensive mode (~17°, nearly straight)</td></tr>
+<tr><td><code>ars_turn_intensive</code></td><td>float</td><td>1.5</td><td>hop-turn σ (rad) in intensive mode (large = very variable directions)</td></tr>
+<tr><td><code>ars_giveup_hops</code></td><td>int</td><td>6</td><td>foodless hops before switching intensive to extensive</td></tr>
+<tr><td><code>ars_food_threshold</code></td><td>float</td><td>0.1</td><td>minimum food density for a hop to count as a "find"</td></tr>
+<tr><td><code>ars_enhancement</code></td><td>float</td><td>0.4</td><td>how strongly an extensive searcher is pulled toward nearby feeding birds</td></tr>
+<tr><td><code>ars_energy_intake</code></td><td>float</td><td>0.004</td><td>energy gained per step while feeding (scaled by local food density)</td></tr>
+<tr><td><code>ars_depletion_per_probe</code></td><td>float</td><td>0.02</td><td>food removed at the bird's cell per probe</td></tr>
+<tr><td><code>ars_food_recovery</code></td><td>float</td><td>0.005</td><td>food regrown per grid cell per second</td></tr>
+</table>
+
+<p><em>Food field</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>food_field_resolution</code></td><td>int</td><td>32</td><td>grid cells per axis per forage site (32×32 = 1024 cells)</td></tr>
+<tr><td><code>food_n_patches</code></td><td>int</td><td>5</td><td>number of Gaussian food blobs per site at init</td></tr>
+<tr><td><code>food_patch_sigma</code></td><td>float</td><td>4.0</td><td>width of each food blob in grid cells</td></tr>
+</table>
+
+<p><em>Outputs</em></p>
+<table>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Notes</th></tr>
+<tr><td><code>save_every</code></td><td>int</td><td>1</td><td>save a frame every N timesteps</td></tr>
+<tr><td><code>metrics_every</code></td><td>int</td><td>20</td><td>compute and print metrics every N timesteps</td></tr>
+</table>
+
+<!-- new section -->
+<h2 id="neighbors">sim/neighbors.py</h2>
+<p>Spatial queries using <code>scipy.spatial.cKDTree</code> for topological and metric neighbors. Rebuilt every timestep.</p>
+<ul>
+  <li>
+    <code>find_topological_neighbors(positions, k) -> ((N, k) array, (N, k) array)</code><br>
+    Returns the k nearest birds for each bird (self excluded) and the distances to those neighbors.
+  </li>
+  <li>
+    <code>find_metric_neighbors(positions, radius) -> list[list[int]]</code><br>
+    Returns variable-length neighbor lists of birds within a fixed radius.
+  </li>
+  <li>
+    <code>compute_blind_angle_mask(positions, velocities, neighbor_indices, blind_angle) -> (N, k) bool</code><br>
+    Returns True for neighbors visible to each bird. Neighbors in the rear blind cone (defined by <code>blind_angle</code>) are masked out.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="forces">sim/forces.py</h2>
+<p>Social/steering forces return <code>ndarray(N, 3)</code>, the desired heading changes. Combined with state-dependent weights in integrator. Environmental response forces (wind, field kinesis) modulate speed or heading directly.</p>
+<ul>
+  <li>
+    <code>compute_separation(positions, neighbor_indices, neighbor_distances, r_hard_sphere, r_separation, separation_gaussian_floor, mode='single') -> (N, 3)</code><br>
+    Halved Gaussian falloff = full strength within <code>r_hard_sphere</code>, decays to <code>separation_gaussian_floor</code> at <code>r_separation</code>, zero beyond. No blind angle. <code>mode='single'</code> (H2015) repels from closest neighbor only, whereas <code>mode='multi'</code> (H2010) sums repulsion over all topological neighbors.
+  </li>
+  <li>
+    <code>compute_alignment(velocities, neighbor_indices, mask) -> (N, 3)</code><br>
+    Steer heading toward average heading of k topological neighbors. Blind angle mask excludes rear neighbors.
+  </li>
+  <li>
+    <code>compute_cohesion(positions, neighbor_indices, neighbor_distances, mask, centrality, r_hard_sphere) -> (N, 3)</code><br>
+    Steer toward centroid of visible topological neighbors. Excludes neighbors within hard sphere and behind blind angle. Scaled by centrality so peripheral birds cohere more strongly than internal birds.
+  </li>
+  <li>
+    <code>compute_centrality(positions, neighbor_indices) -> (N,)</code><br>
+    How peripheral a bird is in the flock. 0 = interior, 1 = periphery. Used to scale cohesion force.
+  </li>
+  <li>
+    <code>compute_roost_attraction(positions, velocities, roosts, config, bstate, env) -> (N, 3)</code><br>
+    Multi-roost support where each bird targets closest roost (or forage site if outbound), quality-weighted. Horizontal pull uses <code>tanh(dist / roost_tanh_halfdist)</code>. Vertical behavior varies by state: MURMURATION hovers at <code>roost_flight_offset</code> via altitude spring with <code>roost_altitude_band</code> deadzone; TRANSIT gets full 3D pull (no spring); DESCENT targets heightmap surface with flare braking below <code>descent_slowdown_height</code>.
+  </li>
+  <li>
+    <code>compute_obstacle_avoidance(positions, velocities, geometry, grid_spacing, grid_spacing_z, grid_origin, detection_dist) -> (N, 3)</code><br>
+    Euclidean distance transform obstacle avoidance. Caches a distance field and gradient from the voxel geometry. Quadratic falloff within <code>detection_dist</code>, gated by an approaching factor (only fires when bird is heading toward the obstacle).
+  </li>
+  <li>
+    <code>compute_wind_response(wind, intended_dir, v_max, mass, tau_wind, state_gain) -> (N, 3)</code><br>
+    Anemotaxis using crosswind crab correction + headwind compensation with saturation at <code>k_wind_bail</code>. Per-state gain from <code>WIND_RESPONSE_GAIN</code>.
+  </li>
+  <li>
+    <code>compute_field_speed_modulation(field_values, field_responses, v_target, state_gain, v_min, v_max) -> (N,)</code><br>
+    Berdahl orthokinesis modulates target speed based on local scalar field intensity. Aversive fields (+1 sign) speed birds up to leave bad regions; appetitive fields (-1 sign) slow them down to linger. Per-field sign/gain from <code>FIELD_RESPONSES</code>, per-state gain from <code>FIELD_RESPONSE_GAIN</code>.
+  </li>
+  </ul>
+
+<div class="todo-note">
+<strong>TODO — future forces to add:</strong>
+<ul style="margin-top:4px">
+<li>Visual occlusion filter = remove neighbors behind buildings from the neighbor list (goes in neighbors.py?)</li>
+<li>Multi-flock dynamics? Cross-species dynamics?</li>
+</ul>
+</div>
+
+<!-- new section -->
+<h2 id="states">sim/states.py</h2>
+<p>Behavioral states. Each state defines its own force weights and target speed via <code>STATE_PARAMS</code>.</p>
+
+<h3>States</h3>
+<pre>
+  FORAGE       = 0 
+  TRANSIT      = 1 
+  MURMURATION  = 2 
+  DESCENT      = 3 
+  ROOST        = 4 
+</pre>  
+
+<p><strong>Transition logic</strong></p>
+<ul>
+  <li><strong>ROOST → TRANSIT</strong> (dawn departure) = light exceeds <code>dawn_light_threshold</code>. Birds are pre-assigned to discrete departure waves (<code>n_dawn_waves</code>), each requiring progressively more light (<code>wave_light_step</code>). High-energy birds are biased toward earlier waves (<code>wave_energy_bias</code>).</li>
+  <li><strong>FORAGE → TRANSIT</strong> (dusk return) = light drops below <code>dusk_light_threshold</code>, modulated by distance from roost (<code>dusk_distance_boost</code> means farthest birds leave earliest to budget travel time), energy (<code>dusk_energy_bias</code> means well-fed birds leave earlier), and per-bird noise (<code>dusk_departure_noise</code>).</li>
+  <li><strong>TRANSIT → MURMURATION</strong> = birds within <code>murmuration_entry_radius</code> of roost and inbound.</li>
+  <li><strong>TRANSIT → DESCENT</strong> (forage arrival) = outbound bird within <code>forage_arrival_frac</code> of its forage site's half-size.</li>
+  <li><strong>MURMURATION → DESCENT</strong> = each bird computes a personal roost threshold from <code>roost_light_threshold</code>, boosted by low energy, high stress, and cold. Probability per timestep ramps with darkness depth, capped at <code>roost_max_chance_per_step</code>.</li>
+  <li><strong>DESCENT → ROOST/FORAGE</strong> = bird lands when within <code>roost_land_tolerance</code> (or <code>forage_land_tolerance</code>) of the heightmap surface.</li>
+</ul>
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>get_state_params(bstates) -> (N, 5)</code><br>
+    Look up [w_sep, w_ali, w_coh, w_roost, target_speed] for each bird from <code>STATE_PARAMS</code>.
+  </li>
+  <li>
+    <code>update_states(positions, bstates, time, config, env, energy, stress, rng, wave_rand, outbound) -> (N,)</code><br>
+    Apply all transition rules. Uses <code>day_phase</code> from environment.py and <code>get_site_heightmaps</code>/<code>sample_surface_height</code> from sites.py for landing checks. <code>lock_state</code> config field disables all transitions (for use in parameter optimization).
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="wind">sim/wind.py</h2>
+<p>Pluggable wind field which provides per-bird wind vectors a each timestep</p>
+
+<h3>Available modes</h3>
+<table>
+<tr><th>Mode</th><th>Description</th></tr>
+<tr><td><code>"none"</code></td><td>zero wind everywhere</td></tr>
+<tr><td><code>"uniform"</code></td><td>constant wind vector from <code>wind_strength</code> × <code>wind_direction</code></td></tr>
+<tr><td><code>"sinusoidal"</code></td><td>sinusoidal spatial/temporal variation</td></tr>
+<tr><td><code>"scaled"</code></td><td>precomputed wind field generated by SCALED AI surrogate and loaded from <code>scaled_wind_path</code> .npz.</td></tr>
+</table>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>get_wind(positions, time, config) -> (N, 3)</code><br>
+    Wind velocity at each bird's position. Wind field chosen by <code>config.wind_mode</code>. Scaled mode caches the loaded .npz on first call.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="environment">sim/environment.py</h2>
+<p>Environmental fields that birds sense and respond to.</p>
+
+<h3>Output fields</h3>
+<table>
+<tr><th>Key</th><th>Shape</th><th>Values</th><th>Sources</th></tr>
+<tr><td><code>'pollution'</code></td><td>(N,)</td><td>0–1</td><td>exponential falloff with distance and altitude</td></tr>
+<tr><td><code>'noise'</code></td><td>(N,)</td><td>0–1</td><td>slower decay than pollution</td></tr>
+<tr><td><code>'light'</code></td><td>(N,)</td><td>0–1</td><td>cosine day-cycle curve from <code>day_fraction(time, config)</code></td></tr>
+<tr><td><code>'temperature'</code></td><td>(N,)</td><td>°C</td><td>day-cycle modulated, plus additional heat from roads</td></tr>
+</table>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>day_phase(time, config) -> float</code><br>
+    Fraction through the current day (0–1).
+  </li>
+  <li>
+    <code>day_fraction(time, config) -> float</code><br>
+    Day light level from 0 (midnight) to 1 (noon). Cosine yields smooth dawn/dusk.
+  </li>
+  <li>
+    <code>sample_pollution(positions, time, config) -> (N,)</code><br>
+    Sample pollution from roads and pollution point sources using exponential distance decay. Returns values clipped to 0–1.
+  </li>
+  <li>
+    <code>sample_noise(positions, time, config) -> (N,)</code><br>
+    Sample noise from roads and noise point sources using exponential distance decay. Returns values clipped to 0–1.
+  </li>
+  <li>
+    <code>sample_light(positions, time, config) -> (N,)</code><br>
+    Sample light from the day cycle and streetlight effects around roads. Returns values clipped to 0–1.
+  </li>
+  <li>
+    <code>sample_temperature(positions, time, config) -> (N,)</code><br>
+    Sample temperature from the day cycle, road-associated urban warming, and altitude cooling. Returns temperature in °C.
+  </li>
+  
+  <li>
+    <code>get_environment(positions, time, config) -> dict</code><br>
+    Sample all environmental fields at each bird's position. Uses <code>FIELD_SAMPLERS</code> registry dict mapping field names to sampler functions (<code>sample_pollution</code>, <code>sample_noise</code>, <code>sample_light</code>, <code>sample_temperature</code>). Returns dict of arrays.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="sites">sim/sites.py</h2>
+<p>Drapes roost and forage site rectangles onto the voxel building geometry by computing per-site heightmaps.</p>
+
+<h3>Heightmap computation</h3>
+<p>Each site rectangle is defined by <code>center</code>, <code>size [L, W]</code>, <code>forward</code>, and <code>normal</code>. The function <code>compute_site_heightmap</code> samples a grid of points (default 50×50) over the rectangle and scans down through the voxel geometry to find the highest solid voxel at each grid point. The result is a dict containing a heights array, local coordinates, basis vectors <code>forward</code> and <code>side</code>, and site geometry.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>compute_site_heightmap(site_def, geo_data, grid_origin, resolution) -> dict</code><br>
+    Produces a heightmap for the voxel surface under the site rectangle. Returns a dict with
+    <code>heights</code> (resolution×resolution), <code>u_vals</code>, <code>v_vals</code>,
+    <code>forward</code>, <code>side</code>, <code>center</code>, <code>normal</code>, and <code>size</code>.
+  </li>
+  <li>
+    <code>get_site_heightmaps(config, sites, geo_data, grid_origin) -> list</code><br>
+    Cached accessor that returns a list of heightmap dicts, one per site. The module-level
+    <code>_heightmap_cache</code> uses the tuple of site centers as its cache key, so a different
+    set of site centers produces a new cached entry.
+  </li>
+  <li>
+    <code>sample_surface_height(heightmaps, positions) -> ((N,) array, (N,) array)</code><br>
+    Finds the closest site for each bird by 3D Euclidean distance and bilinearly interpolates (estimates surface height between samples)
+    that site's heightmap. Returns the surface z-coordinate and the per-bird index of the closest site.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="predator">sim/predator.py</h2>
+<p>Predator agent. Placeholder with hardcoded parameters (orbit radius, dive period, speed). Disabled by default (<code>enable_predator=False</code>).</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>init_predator(config) -> dict</code><br>
+    Returns <code>{'pos': ndarray(3,), 'vel': ndarray(3,), 'active': bool}</code>. Starts offset from roost.
+  </li>
+  <li>
+    <code>update_predator(predator, time, config) -> dict</code><br>
+    Moves predator along a circling trajectory.
+  </li>
+  <li>
+    <code>compute_predator_avoidance(bird_positions, predator, config) -> (force (N, 3), threat (N,))</code><br>
+    Evasion vectors away from predator (inverse-square falloff). <code>threat</code> is 0–1 per bird, used for affective state update.
+  </li>
+</ul>
+
+<div class="todo-note">
+<strong>TODO:</strong>
+<ul style="margin-top:4px">
+<li>Fix broken <code>config.roost_position</code> reference since config now uses <code>config.world['roosts']</code></li>
+<li>Multiple predators</li>
+<li>Predator presence extending murmuration duration explicitly</li>
+<li>Predator attack success as function of flock structure (edge birds more vulnerable)</li>
+<li>Move hardcoded parameters (orbit radius, dive period, speed, etc.) to config.py</li>
+<li>Trainable predators? or more complex behavior?</li>
+<li>Update this docs section</li>
+</ul>
+</div>
+
+<!-- new section -->
+<h2 id="foraging">sim/foraging.py</h2>
+<p>Foraging using area-restricted search (ARS). Birds in FORAGE state alternate between hopping (short ballistic arcs) and dwelling (probing for food). Two search modes: extensive (covers large distances, narrow turns) and intensive (stays on patch, wide turns). This is a form of klinokinesis, as turning is modulated by food encounters.</p>
+
+<h3>Search modes</h3>
+<table>
+<tr><th>Mode</th><th>Turn σ</th><th>Hop distance</th><th>Behavior</th></tr>
+<tr><td>EXTENSIVE (0)</td><td><code>ars_turn_extensive</code> (~0.3 rad)</td><td><code>ars_hop_extensive</code> (0.4 m)</td><td>nearly straight lines, covers larger distances, biased toward nearby feeding birds (i.e. local enhancement)</td></tr>
+<tr><td>INTENSIVE (1)</td><td><code>ars_turn_intensive</code> (~1.5 rad)</td><td><code>ars_hop_intensive</code> (0.15 m)</td><td>increased local exploration of food patch by turning harder, gives up after more than <code>ars_giveup_hops</code> foodless hops</td></tr>
+</table>
+
+<h3>Food field</h3>
+<p>Each forage site has its own 2D food grid with resolution set by <code>food_field_resolution</code> and initialized with <code>food_n_patches</code> Gaussian blobs of food. Birds deplete food in-place during dwell, and the grid cells recover slowly at <code>ars_food_recovery</code> per second.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>init_food_field(site, config, site_index) -> dict</code><br>
+    Create 2D food grid with Gaussian patches for a forage site. Returns dict with <code>grid</code>, <code>center</code>, <code>size</code>, <code>resolution</code>.
+  </li>
+  <li>
+    <code>sample_food(food_grid, bird_xy, site_center, site_size) -> (N,)</code><br>
+    Returns food density at each bird's position by mapping world coordinates to grid indices.
+  </li>
+  <li>
+    <code>deplete_food(food_grid, bird_xy, site_center, site_size, amount)</code><br>
+    Deplete food in-place at each bird's grid cell.
+  </li>
+  <li>
+    <code>update_forage(pos, new_pos, vel, forage_mask, forage_site, food_fields, surf_z, energy, heading, mode, giveup_counter, dwell_timer, hop_timer, config, rng) -> tuple</code><br>
+    Main per-frame update which handles dwell countdown, feeding (energy gain scaled by local food density, crowding interference via <code>1/sqrt(N)</code>), starting new hops (turn angle from mode + local enhancement bias for extensive searchers + boundary reflection), advances currently active hops with height=<code>ars_hop_height</code>, landing (food evaluation, mode switching on find/giveup), and food patch recovery.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="routing">sim/routing.py</h2>
+<p>Birds guided home by wave-based minimum accumulated routing cost. Solves a discretized Zermelo navigation problem on the geometry's voxel grid. Birds in TRANSIT state follow <code>−∇T</code> toward decreasing routing cost (which includes arrival time).</p>
+
+<h3>Algorithm</h3>
+<p>A 26-connected voxel graph is constructed from the geometry. Each directed edge is assigned a cost equal to the time required to traverse it (given the local wind vector). Dijkstra's algorithm runs on the graph from all roost voxels simultaneously, producing a scalar routing cost field <code>T(x,y,z)</code>. Isotropic costs for pollution and noise are included as penalties when their respective <code>route_use_*</code> flags are set.</p>
+
+<h3>Caching</h3>
+<p>The minimum accumulated routing cost field is cached, only rebuilt when the wind frame changes (or at startup if <code>route_wind_static</code> is True). Gradients ∂T/∂x, ∂T/∂y, ∂T/∂z are also cached.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>build_arrival_time_field(geo_data, origin, roost_centers, config, wind_time) -> (nz, ny, nx)</code><br>
+    Solve the routing cost field from all roosts via Dijkstra on the transposed voxel graph. Returns 3D float array of arrival times.
+  </li>
+  <li>
+    <code>get_arrival_time_field(geo_data, origin, roost_centers, config, time) -> (nz, ny, nx) array</code><br>
+    Cached accessor that rebuilds when the wind frame index changes.
+  </li>
+  <li>
+    <code>get_gradient(T, sp, sp_z) -> tuple of 3 (nz, ny, nx) arrays</code><br>
+    Compute and cache ∂T/∂x, ∂T/∂y, ∂T/∂z via <code>np.gradient</code>. Replaces inf with large finite values.
+  </li>
+  <li>
+    <code>compute_wave_guidance(positions, T, origin, sp, sp_z) -> (N, 3)</code><br>
+    Trilinear interpolation of −∇T at each bird position. Returns unit guidance direction vectors.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="world-gen">sim/world_gen.py</h2>
+<p>Optional automatic placement of roosts and forage sites from the voxel geometry, used when <code>world_generation</code> is not <code>"off"</code>. Roosts go on flat rooftops and forage sites on large open ground. If too few candidates are found, the minimum area is halved until enough are found or a hard floor is reached. Site quality is assigned by relative area rank. This is heuristic placement (rather than a behavioral model).</p>
+
+<!-- new section -->
+<h2 id="integrator">sim/integrator.py</h2>
+<p>Main simulation loop. Calls neighbors, forces, states, wind, environment, predator, routing, foraging, and sites modules. Includes flight physics sub-stepping.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>init_state(config) -> dict</code><br>
+    Spawns birds at <code>spawn_point</code> within <code>init_flock_radius</code>. Samples per-bird traits from <code>INDIVIDUAL_TRAITS</code> and creates identity dict. Assigns forage sites via IFD quality weighting. Returns state dict.
+  </li>
+  <li>
+    <code>step(state, config, predator=None) -> dict</code><br>
+    Advances the simulation by one timestep. Returns the next state dict.
+  </li>
+</ul>
+
+<h3>State dict keys</h3>
+<table>
+<tr><th>Key</th><th>Shape</th><th>Description</th></tr>
+<tr><td><code>pos</code></td><td>(N, 3)</td><td>positions in meters</td></tr>
+<tr><td><code>vel</code></td><td>(N, 3)</td><td>airspeed in m/s (not ground speed)</td></tr>
+<tr><td><code>bank</code></td><td>(N,)</td><td>bank/roll angle in radians</td></tr>
+<tr><td><code>bstate</code></td><td>(N,)</td><td>behavioral state integers 0–4 </td></tr>
+<tr><td><code>energy</code></td><td>(N,)</td><td>energy level 0–1</td></tr>
+<tr><td><code>valence</code></td><td>(N,)</td><td>affective valence -1 (bad) to +1 (good)</td></tr>
+<tr><td><code>arousal</code></td><td>(N,)</td><td>affective arousal 0 (calm) to 1 (activated)</td></tr>
+<tr><td><code>forage_site</code></td><td>(N,) int</td><td>index into config.world['forage_sites'] for each bird</td></tr>
+<tr><td><code>wave_rand</code></td><td>(N,) float</td><td>fixed per-bird random number for dawn wave assignment</td></tr>
+<tr><td><code>outbound</code></td><td>(N,) bool</td><td>True if bird is heading to forage site / False if returning to roost</td></tr>
+<tr><td><code>food_fields</code></td><td>list</td><td>spatial food-density grids and site information for each forage site</td></tr>
+<tr><td><code>forage_heading</code></td><td>(N,)</td><td>current ground-foraging heading for each bird</td></tr>
+<tr><td><code>forage_mode</code></td><td>(N,) int</td><td>foraging mode: 0 = extensive search, 1 = intensive search</td></tr>
+<tr><td><code>forage_giveup</code></td><td>(N,) int</td><td>consecutive foodless hops used for giving-up behavior</td></tr>
+<tr><td><code>forage_dwell</code></td><td>(N,)</td><td>time until the next foraging hop</td></tr>
+<tr><td><code>forage_hop_timer</code></td><td>(N,)</td><td>time remaining in the current foraging hop</td></tr>
+<tr><td><code>time</code></td><td>float</td><td>current simulation time in seconds</td></tr>
+<tr><td><code>rng</code></td><td>RandomState</td><td>random-number generator state for reproducibility</td></tr>
+<tr><td><code>traits</code></td><td>dict of (N,) arrays</td><td>per-bird traits: valence_disposition, arousal_excitability, energy_drain_rate</td></tr>
+<tr><td><code>identity</code></td><td>dict of (N,) arrays</td><td>normalized 0–1 versions of selected per-bird traits, used for bird identity/visualization</td></tr>
+
+</table>
+
+<h3>Update sequence (per timestep)</h3>
+<ol>
+  <li>Find topological neighbors</li>
+  <li>Compute rear blind angle visibility mask (with head nystagmus) and centrality (peripheral vs interior position in flock)</li>
+  <li>Sense environment (pollution, noise, light, temperature)</li>
+  <li>Get state-dependent force weights (modified by temperature, energy) </li>
+  <li>Compute all forces (separation, alignment, cohesion, etc from forces.py)</li>
+  <li>TRANSIT: wave routing (to roost or forage site)</li>
+  <li>Get wind field</li>
+  <li>Combine forces (weighted sum)</li>
+  <li>Wind response = anemotaxis (crosswind crab + headwind compensation)</li>
+  <li>Random force (w_noise Newtons)</li>
+  <li>Physics sub-stepping (<code>physics_sub_steps</code> per dt):
+    <ul>
+      <li>Lift/drag/thrust/gravity from flight model</li>
+      <li>Banking dynamics</li>
+      <li>TRANSIT uses variable-CL lift, otherwise use constant-CL lift</li>
+      <li>Speed control</li>
+      <li>Euler integration</li>
+      <li>ROOST friction (velocity damped to zero)</li>
+      <li>FORAGE birds grounded (hop arcs handled later)</li>
+      <li>Domain floor enforcement, hard building collisions</li>
+    </ul>
+  </li>
+  <li>Update energy</li>
+  <li>Update affective state</li>
+  <li>Update behavioral states</li>
+  <li>Update outbound flag</li>
+  <li>Dusk departure velocity kick (FORAGE→TRANSIT birds launched upward toward roost)</li>
+  <li>DESCENT→ROOST landing on heightmap surface</li>
+  <li>FORAGE arrival/landing/ground feeding via <code>update_forage()</code></li>
+</ol>
+
+<!-- new section -->
+<h2 id="metrics-lib">analysis/metrics_lib.py</h2>
+<p>Library of flock geometry and kinematic metrics, mostly from published STARFLAG empirical references. Used by <code>compute_metrics.py</code> for validation and by <code>optimize_params.py</code> for the cost function.</p>
+
+<h3>Border detection</h3>
+<ul>
+  <li>
+    <code>compute_border(positions, alpha) -> ((N,) bool, (N,) bool, indices, delaunay)</code><br>
+    Identifies the border/interior of the flock using alpha-shapes. Returns a mask for both the border and interior.
+  </li>
+  <li>
+    <code>distance_to_border(positions, border_mask, interior_mask, kept_indices, delaunay) -> ((N,) array, tuple)</code><br>
+    Distance from each interior bird to the nearest alpha-shape boundary face. Returns the distance for each bird and the vertices of the boundary faces.
+  </li>
+  <li>
+    <code>alpha_shape_volume(positions, kept_indices, delaunay) -> float</code><br>
+    Computes the volume of an alpha-shape i.e. the sum of volumes of kept Delaunay tetrahedra.
+  </li>
+</ul>
+
+<h3>Order parameters</h3>
+<ul>
+  <li>
+    <code>polarization(velocities) -> float</code> 
+    Global alignment order parameter than measures collective alignment.
+  </li>
+  <li>
+    <code>angular_momentum(positions, velocities) -> float</code>
+    Tunstrøm rotation order parameter.
+  </li>
+</ul>
+
+<h3>Spatial correlations</h3>
+<ul>
+  <li>
+    <code>velocity_fluctuations(velocities) -> (N, 3)</code> 
+    Velocity fluctation around flock's mean velocity.
+  </li>
+  <li>
+    <code>velocity_correlation(positions, velocities, n_bins) -> ((n_bins,) array, (n_bins,) array)</code>
+    Spatial correlation function of velocity fluctuations i.e. how correlated the velocity deviations (relative to COM) of two birds are, as a function of the distance between them. Returns the bin centers in meters and the correlation values.
+  </li>
+  <li>
+    <code>speed_correlation(positions, velocities, n_bins) -> ((n_bins,) array, (n_bins,) array)</code> 
+    Spatial correlation function of speed (velocity magnitude) fluctuations i.e. how correlated the speed deviations of two birds are as a function of their distance. Returns the bin centers in meters and the correlation values.
+  </li>
+  <li>
+    <code>correlation_length(r, C_r) -> float</code>
+    Returns correlation length, the distance at which the correlation function crosses zero.
+  </li>
+  <li>
+    <code>flock_linear_size(positions) -> float</code>
+    Returns the linear size L of a flock using convex hull.
+  </li>
+</ul>
+
+<h3>Nearest-neighbor distances</h3>
+<ul>
+  <li>
+    <code>nnd_hanisch(positions, interior_mask, D, delaunay, kept_indices) -> ((M,) array, (M,) array, float, float, float)</code> 
+    Computes nearest-neighbor distance with weighted Hanisch border correction. Returns the NND values, Hanisch weights, weighted mean, weighted std, and minimum NND.
+  </li>
+  <li>
+    <code>hard_sphere_fit(nn_dists, density) -> (float, float)</code> 
+    Fit NND cumulative distribution to hard-sphere model to extract exclusion zone. Returns the exclusion zone radius r₀ and the fraction of volume occupied by exclusion spheres.
+  </li>
+  <li>
+    <code>nnd_distribution_stats(nn_dists) -> (float, float, float)</code>
+    Shape statistics of the NND distribution that characterize the structure of inter-bird spacing. Returns the skewness, mode, and median NND.
+    </li>
+</ul>
+
+<h3>Shape and structure</h3>
+<ul>
+  <li>
+    <code>anisotropy_factor(positions, velocities, interior_mask, D) -> float</code> 
+    Returns the anisotropy factor γ which measures whether nearest neighbors are distributed isotropically (evenly) around each bird or concentrated along specific directions.
+  </li>
+  <li>
+    <code>flock_shape(positions, interior_mask, D, border_mask, delaunay, kept_indices, boundary_face_verts) -> ((3,) array, (3,) array, (3,3) array)</code>
+    Flock dimensions and aspect ratios. Returns the dimensions of the flock, aspect ratios, and principal axes.
+  </li>
+  <li>
+    <code>balance_shift(positions, velocities) -> float</code>
+    Returns front-back density asymmetry.
+  </li>
+  <li>
+    <code>orientation_parameters(positions, velocities) -> (float, float, float)</code>
+    Returns three dot products characterizing flock orientation relative to gravity and velocity.
+  </li>
+  <li>
+    <code>bearing_angle_distribution(positions, velocities, interior_mask, n_bins) -> ((n_bins,) array, (n_bins,) array, (M,) array)</code>
+    Computes the distribution of the angles between each bird's heading and the direction to its nearest neighbor. Returns the bin centers, normalized probability per bin, and the raw cos(θ) values for all interior birds.
+  </li>
+</ul>
+
+<h3>Volume measures</h3>
+<ul>
+  <li>
+    <code>voxel_volume(positions, cell_size) -> (float, int, float)</code>
+    Computes flock volume via voxelization.
+    </li>
+</ul>
+
+<h3>Temporal metrics</h3>
+<ul>
+  <li><code>neighbor_stability(positions_seq, times, M_values) -> (n_frames-1,) array, dict)</code> 
+    Computes neighbor stability over time. Returns the time elapsed since the first frame and a dictionary of Q_M stability arrays for each M.
+  </li>
+  <li>
+    <code>group_level_diffusion(positions_seq, times) -> ((n_frames-1,), (n_frames-1,), float, float)</code> 
+    Computes group level diffusion, the degree to which individuals move through the flock relative to each other while simultaneously the group as a whole is traveling forward. Returns the time elapsed since the first frame, the mean-square displacement, the diffusion exponen, and diffusion coefficient.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="empirical-refs">analysis/empirical_refs.py</h2>
+<p>Target values and empirically grounded ranges from empirical starling studies. Used by <code>compute_metrics.py</code> to grade simulation output and by <code>optimize_params.py</code> as cost function targets.</p>
+
+<h3>Reference values</h3>
+<table>
+<tr><th>Metric</th><th>Target</th><th>Range</th><th>Source</th></tr>
+<tr><td>polarization Φ</td><td>0.96</td><td>0.886–0.995</td><td>tableS1 C10</td></tr>
+<tr><td>ξ/L (correlation length / flock size)</td><td>0.35</td><td>—</td><td>fig2C C10</td></tr>
+<tr><td>anisotropy factor γ</td><td>>1/3</td><td>—</td><td>p243 C08</td></tr>
+<tr><td>NND mean</td><td>—</td><td>0.68–1.51m</td><td>table1 B08</td></tr>
+<tr><td>exclusion zone r₀</td><td>0.19</td><td>0.17–0.21m</td><td>p209,213 B08</td></tr>
+<tr><td>aspect ratio I₂/I₁</td><td>2.8</td><td>2.4–3.2</td><td>p205 B08</td></tr>
+<tr><td>aspect ratio I₃/I₁</td><td>5.6</td><td>4.6–6.6</td><td>p205 B08</td></tr>
+<tr><td>balance shift</td><td>—</td><td>−0.10–0.50</td><td>table1 B08, table2 H10</td></tr>
+<tr><td>I₁ · G</td><td>0.93</td><td>0.89–0.99</td><td>table1 B08, table2 H10</td></tr>
+<tr><td>V · G</td><td>0.13</td><td>0.06–0.27</td><td>table1 B08, table2 H10</td></tr>
+<tr><td>V · I₁</td><td>0.19</td><td>0.06–0.41</td><td>table1 B08, table2 H10</td></tr>
+<tr><td>bearing-side fraction</td><td>—</td><td>1/3–1</td><td>p1356 H10 (derived: 1/3 is the isotropic baseline, >1/3 indicates side preference)</td></tr>
+<tr><td>NND skewness</td><td>0.375</td><td>—</td><td>p1356 H10</td></tr>
+<tr><td>diffusion exponent α</td><td>1.70</td><td>—</td><td>p7 H15</td></tr>
+<tr><td>angular momentum</td><td>0.1</td><td>0.0–0.3</td><td>no empirical source, based on qualitative observations that >~0.3 causes milling</td></tr>
+</table>
+
+<!-- new section -->
+<h2 id="compute-metrics">analysis/compute_metrics.py</h2>
+<p>Compares simulation MURMURATION output against STARFLAG empirical references. Loads <code>.npz</code> trajectory files, computes per-frame metrics via <code>metrics_lib</code>, and prints comparison tables.</p>
+
+<h3>Workflow</h3>
+<p>Loads positions/velocities from <code>.npz</code> at a configurable stride and computes metrics for each analyzed frame via <code>compute_frame_metrics</code>. Degenerate frames (e.g. landed or collapsed flocks) are skipped. Reports selected frame-level metrics against empirical references, computes a time-averaged anisotropy, and separately computes temporal metrics (neighbor stability and diffusion) over a 2-second window beginning 60 s after the start of the simulation.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>compute_frame_metrics(positions, velocities) -> dict</code><br>
+    Compute all <code>METRIC_KEYS</code> for one frame using <code>metrics_lib</code> functions. Returns NaNs for degenerate flocks (too few birds or insufficient spatial extent).
+  </li>
+  <li>
+    <code>compare(val, ref, name) -> str</code><br>
+    Compare a simulation value against an empirical reference, returning a formatted result string indicating whether a value is within the reference range or otherwise reporting the reference.
+  </li>
+  <li>
+    <code>print_results(results, frame_idx)</code><br>
+    Print a formatted summary of flock metrics for a frame with empirical comparisons where available.
+  </li>
+  <li>
+    <code>plot_time_series(all_results, frame_times, save_path)</code><br>
+    Generate matplotlib time-series plots of selected metrics, with STARFLAG reference ranges or targets where available.
+  </li>
+  <li>
+    <code>main()</code><br>
+    CLI entry point that loads a <code>.npz</code> trajectory, analyzes frames at the requested stride, prints per-frame results and temporal metrics, saves the computed metrics to a new <code>.npz</code> file, and optionally generates time-series plots.
+  </li>
+</ul>
+
+
+<!-- new section -->
+<h2 id="run">scripts/run_sim.py</h2>
+<p>Main entry point for running the sim. Parses CLI arguments, creates config, runs simulation loop, saves <code>.npz</code>. Progress prints show all 5 states (F=, T=, M=, D=, R=) and pollution exposure stats.</p>
+
+<h3>CLI arguments</h3>
+<ul>
+  <li><code>--n_birds</code> = number of birds</li>
+  <li><code>--n_steps</code> = number of simulation timesteps</li>
+  <li><code>--dt</code> = timestep duration in seconds</li>
+  <li><code>--wind_mode</code> = wind model/mode to use</li>
+  <li><code>--heading_noise</code> = heading-noise parameter</li>
+  <li><code>--seed</code> = random seed for reproducibility</li>
+  <li><code>--output</code> = output <code>.npz</code> file path</li>
+</ul>
+
+<h3>Output file format (.npz)</h3>
+<table>
+<tr><th>Key</th><th>Shape</th><th>Description</th></tr>
+<tr><td><code>pos</code></td><td>(n_frames, N, 3)</td><td>positions</td></tr>
+<tr><td><code>vel</code></td><td>(n_frames, N, 3)</td><td>airspeed velocities</td></tr>
+<tr><td><code>bank</code></td><td>(n_frames, N)</td><td>bank angles</td></tr>
+<tr><td><code>bstate</code></td><td>(n_frames, N)</td><td>behavioral states (0–4)</td></tr>
+<tr><td><code>energy</code></td><td>(n_frames, N)</td><td>energy levels</td></tr>
+<tr><td><code>valence</code></td><td>(n_frames, N)</td><td>affective valence per bird</td></tr>
+<tr><td><code>arousal</code></td><td>(n_frames, N)</td><td>affective arousal per bird</td></tr>
+<tr><td><code>predator_pos</code></td><td>(n_frames, 3)</td><td>predator position per frame</td></tr>
+<tr><td><code>frame_times</code></td><td>(n_frames,)</td><td>simulation time per frame</td></tr>
+<tr><td><code>sky_light</code></td><td>(n_frames,)</td><td>sky brightness per frame</td></tr>
+<tr><td><code>food_grids</code></td><td>(n_frames, n_sites, res, res)</td><td>snapshots of food field state per forage site</td></tr>
+<tr><td><code>identity_valence_disposition</code></td><td>(N,)</td><td>per-bird identity trait</td></tr>
+<tr><td><code>identity_arousal_excitability</code></td><td>(N,)</td><td>per-bird identity trait</td></tr>
+<tr><td><code>identity_energy_drain_rate</code></td><td>(N,)</td><td>per-bird identity trait</td></tr>
+<tr><td><code>world_layout</code></td><td>JSON string</td><td>world dict used for this run (roosts, roads, point sources, forage sites)</td></tr>
+<tr><td><code>n_birds, dt, ...</code></td><td>scalar</td><td>config snapshot for reproducibility</td></tr>
+</table>
+
+<!-- new section -->
+<h2 id="export">scripts/export_web.py</h2>
+<p>Reads <code>.npz</code>, assembles all assets, injects data as JS variable into <code>vis/viewer.html</code> template, and writes self-contained <code>vis/viewer_output.html</code>.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>gray_png(img) -> bytes</code><br>
+    Encode a 2D <code>uint8</code> grayscale image as a minimal PNG byte string, used to embed the Voronoi mark atlas directly into the exported HTML.
+  </li>
+  <li>
+    <code>rgba_png(img) -> bytes</code><br>
+    Encode an RGBA <code>uint8</code> image as a minimal PNG byte string, using the PNG "Up" row filter to compress the feather atlas's smooth gradients.
+  </li>
+  <li>
+    <code>export(npz_path, bake_marks)</code><br>
+    Loads simulation data and, for runs longer than 10000 frames, subsamples them using a stride intended to reduce the export to approximately 10000 frames. Embeds:
+    <ul>
+      <li>Building voxels (instanced boxes from the simulation geometry)</li>
+      <li>Wind field snapshot (first timestep, spatially downsampled for visualization)</li>
+      <li>Environmental scalar fields sampled from all functions in <code>FIELD_SAMPLERS</code> on the same visualization grid</li>
+      <li>Bird GLB model (base64-encoded)</li>
+      <li>Detailed city GLB model (optional, when <code>embed_detailed_model=True</code> and the model exists)</li>
+      <li>Sound samples (<code>soloist.wav</code>, <code>background_lo.wav</code>, <code>background_hi.wav</code> as base64 data URIs)</li>
+      <li>Marking atlas, chosen by <code>MARK_MODE</code>: <code>'feather'</code> (default, from <code>bake_feathers.py</code>) or <code>'voronoi'</code> (the original look, from <code>bake_atlas.py</code>). Cached. Skipped with <code>--no-marks</code></li>
+      <li>Heightmaps for roosts and forage sites (via <code>compute_site_heightmap</code> from <code>sites.py</code>)</li>
+      <li>Food field animation, quantized to 8-bit values and downsampled to approximately 200 keyframes</li>
+      <li>Per-bird identity arrays (<code>valence_disposition</code>, <code>arousal_excitability</code>, <code>energy_drain_rate</code>)</li>
+    </ul>
+  </li>
+</ul>
+
+<h3>sim_json structure</h3>
+<p>The injected JSON contains <code>n_birds</code>, <code>n_frames</code>, <code>frames</code>, <code>roost</code>, <code>world</code>, <code>buildings</code>, <code>windfield</code>, <code>dt</code>, <code>n_days</code>, <code>day_phase_start</code>, <code>scalarfields</code>, and <code>identity</code>. Each frame always contains <code>p</code> (positions), <code>v</code> (velocities), and <code>s</code> (bird states), with optional <code>e</code> (energy), <code>b</code> (bank), <code>va</code>/<code>ar</code> (valence/arousal), <code>pred</code> (predator position), and <code>l</code> (sky light). <code>buildings</code>, <code>windfield</code>, <code>scalarfields</code>, and <code>identity</code> may be <code>null</code> when unavailable.</p>
+
+
+<!-- new section -->
+<h2 id="bake-atlas">scripts/bake_atlas.py</h2>
+<p>Generates a per-bird Voronoi marking texture from three individual identity traits: <code>energy_drain_rate</code>, <code>arousal_excitability</code>, and <code>valence_disposition</code>. Each bird receives a deterministically generated grayscale tile, and all tiles are packed into a single texture atlas for rendering.</p>
+
+<h3>Trait-to-visual mapping</h3>
+<table>
+<tr><th>Visual parameter</th><th>Identity trait</th><th>Effect</th></tr>
+<tr><td>coherence</td><td><code>energy_drain_rate</code> (inverted)</td><td>blend of independent random cell tones and a smooth spatial field (low energy drain rate produces more spatially correlated tones, high energy drain rate produces more random/noisy variation)</td></tr>
+<tr><td>contraction</td><td><code>arousal_excitability</code> (inverted)</td><td>border inset as a fraction of each cell's radius (low excitability produces less space between tiles, high excitability produces stronger inset and more space between tiles)</td></tr>
+<tr><td>clustering</td><td><code>valence_disposition</code></td><td>controls spatial concentration of Voronoi seeds (positive valence produces more clustered markings through density-biased placement and additional clump points, negative valence produces a more uniform distribution)</td></tr>
+</table>
+
+<h3>Tile generation</h3>
+<p>Each tile is generated by <code>bake_tile</code>: Voronoi seed placement (with clustering-dependent density bias), weighted Lloyd relaxation, Voronoi tessellation, per-cell tone assignment using a blend of independent random tones and a smooth periodic field (coherence), polygon inset (contraction), and removal of near-duplicate seeds. Higher clustering additionally introduces extra seed points in dense regions. Tiles are stored with a wrap-pad border so bilinear filtering at atlas tile boundaries samples the tile's own periodic edge rather than a neighboring bird's tile.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>bake_tile(coherence, contraction, clustering, size, seed, query_workers) -> (size, size) uint8</code><br>
+    Generate one bird's grayscale Voronoi marking tile from the three visual knobs.
+  </li>
+  <li>
+    <code>bake_atlas(identity, size, cache_path, workers, pad) -> tuple</code><br>
+    Generate and pack one tile per bird, optionally in parallel. Reuses a cached atlas when the identity values, mapping parameters, generation constants, tile size, and padding are unchanged. Returns the 2D <code>uint8</code> atlas image, number of columns, tile size, and pad width.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="bake-feathers">scripts/bake_feathers.py</h2>
+<p>Generates a per-bird overlapping (shingled) contour feather marking texture from three individual identity traits: <code>energy_drain_rate</code>, <code>valence_disposition</code>, and <code>arousal_excitability</code>. Rather than generating one tile per bird, a fixed bank of feather variants is baked from discretized combinations of the three traits, and each bird is assigned to the nearest combination. All variants are packed into a single RGBA texture atlas for rendering, with per-bird pattern variation preserved through the deterministic assignment of variants.</p>
+
+<h3>Trait-to-visual mapping</h3>
+<table>
+<tr><th>Visual parameter</th><th>Identity trait</th><th>Effect</th></tr>
+<tr><td>coherence</td><td><code>energy_drain_rate</code> (inverted)</td><td>blend of independent random feather tones and a smooth spatial field (low energy drain rate produces more spatially correlated tones, high energy drain rate produces more random/noisy variation)</td></tr>
+<tr><td>clustering</td><td><code>valence_disposition</code></td><td>controls spatial concentration of feather seeds (positive valence produces more clustered feathers through density-biased placement and additional clump points, negative valence produces a more uniform distribution)</td></tr>
+<tr><td>pointiness</td><td><code>arousal_excitability</code></td><td>controls feather tip shape (low excitability produces rounder feather tips, high excitability produces more pointed, lanceolate tips)</td></tr>
+</table>
+
+<h3>Tile generation</h3>
+<p>Each tile is generated by <code>bake_feather_tile</code>: anisotropic feather seed placement (with clustering-dependent density bias), weighted Lloyd relaxation, local Voronoi cell area estimation to determine feather size, spatially varying feather direction, per-feather tone assignment using a blend of independent random tones and a smooth periodic field (coherence), and rasterization of overlapping feather shapes. Where multiple feathers overlap, the feather extending furthest along its length takes precedence (shingling). A second pass progressively widens the feathers to fill gaps between them, marking the underlying vane layer for separate shading. A final pass generates a narrow shadow band around overlapping feather edges. The resulting RGBA tile stores feather tone, longitudinal position, transverse position, and shadow/occlusion data. Tiles are stored with a wrap-pad border so bilinear filtering at atlas tile boundaries samples the tile's own periodic edge rather than a neighboring variant's tile.</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>bake_feather_tile(coherence, clustering, pointiness, size, seed) -> (size, size, 4) uint8</code><br>
+    Generate one bird's RGBA feather marking tile from the three visual knobs.
+  </li>
+  <li>
+    <code>bake_feather_atlas(identity, size, cache_path, workers, pad) -> tuple</code><br>
+    Generate and pack a fixed bank of <code>FEATHER_LEVELS^3</code> feather variants, optionally in parallel, and assign each bird to its nearest discrete trait combination. Reuses a cached atlas when the generation constants, tile size, and padding are unchanged. Returns the RGBA <code>uint8</code> atlas image, number of columns, tile size, pad width, and per-bird tile assignments.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="optimize-params">scripts/optimize_params.py</h2>
+<p>Parameter search using CMA-ES (default) or SciPy's differential evolution. Tunes simulation parameters to match STARFLAG empirical targets.</p>
+
+<h3>Search space</h3>
+<p>The parameters span murmuration-state weights (separation, alignment, cohesion, roost), flight dynamics (target speed, banking and cruise speed), separation behavior, noise amplitude, blind angle, and roost vertical forces. Each parameter has a defined lower and upper bound. The five murmuration-state parameters patch <code>STATE_PARAMS[2]</code>, and the remaining parameters map directly to <code>SimConfig</code> fields. Safety checks verify that every optimized parameter reached its intended destination.</p>
+
+<h3>Cost function</h3>
+<p>The objective runs the simulation for a configurable duration, discards a fixed settling period, samples at approximately 1 fps, and computes time-averaged metrics. Costs use quadratic penalties outside empirical ranges and a smaller target-seeking penalty within range, with additional penalties for NaNs, milling, angular-momentum and polarization variance, and excessive flock flatness. For multiple seeds, the final objective is normally the mean cost across seed runs plus 2× their standard deviation (failed seeds receive an additional penalty).</p>
+
+<h3>Functions</h3>
+<ul>
+  <li>
+    <code>params_to_config(x, n_birds, sim_seconds, dt=0.05, seed=42) -&gt; SimConfig</code><br>
+    Convert an optimizer parameter vector to a controlled <code>SimConfig</code> for STARFLAG validation. Safety checks verify that every optimized parameter reached its intended destination.
+  </li>
+  <li>
+    <code>run_simulation(config, settle_seconds=50.0) -&gt; (positions_list, velocities_list)</code><br>
+    Run the simulation, discard the first <code>settle_seconds</code> of simulated time, and collect positions and velocities at approximately 1 frame per simulated second.
+  </li>
+  <li>
+    <code>compute_cost(positions_list, velocities_list) -&gt; (float, dict)</code><br>
+    Compute the weighted fitness cost from time-averaged metrics over the collected frames, returning the scalar cost and a dictionary of averaged metric values.
+  </li>
+  <li>
+    <code>objective(x, n_birds, sim_seconds, n_seeds) -&gt; float</code><br>
+    Evaluate the parameter vector across <code>n_seeds</code> simulation runs and return the mean cost. New best parameter sets and their averaged metrics are checkpointed to <code>data/optimized_params.npz</code>.
+  </li>
+  <li>
+    <code>main()</code><br>
+    Parse command-line options, configure and run the selected optimizer (CMA-ES/differential evolution), report the best parameters and metrics, and save the final optimization results to <code>data/optimized_params.npz</code>.
+  </li>
+</ul>
+
+<!-- new section -->
+<h2 id="viewer-html">vis/viewer.html</h2>
+<p>Three.js based browser viewer. Instanced rendering via <code>THREE.InstancedMesh</code> with custom <code>ShaderMaterial</code> for per-bird animation and coloring. This is a template file that has data injected by <code>export_web.py</code> at the <code>/*__SIM_DATA_PLACEHOLDER__*/</code> comment.</p>
+
+<h3>Bird rendering</h3>
+<p>GLB bird model loaded via GLTFLoader. Non-visible vertex paint colors encode 8 regions (left/right wing feather/frame, head, beak, tail, body) used as animation weights in the vertex shader. The upper beak and tail carry extra codes so the feather shader can leave the beak and legs bare:</p>
+<ul>
+  <li><strong>Wing flapping</strong> = frequency-based wing tent-shaped deformation that bends about a shoulder hinge, with a stronger downstroke than upstroke (approximates bird multi-joint articulation without using actual joints), fold/tuck for ROOST/FORAGE birds, glide suppression for banked descent, braking boost</li>
+  <li><strong>Head nystagmus</strong> = counter-roll against bank, partial counter-pitch against flight path and flare compensation, stationary peck animation for FORAGE state</li>
+  <li><strong>Body orientation</strong> = birds are oriented from their simulated velocity, with banking during flight and nose-up flare during descent; roosted birds retain their last flight heading</li>
+  <li><strong>Cel outline</strong> = inverted-hull pass</li>
+</ul>
+
+<h3>Color from affect</h3>
+<p>The fragment shader maps each bird's affective state to Oklab color space. How it is shown depends on <code>MARK_MODE</code>:</p>
+<ul>
+  <li><strong>Feather mode (default)</strong> = a fixed slate species color; valence (Oklab a) and arousal (Oklab b) appear as an iridescent sheen on the feathers; energy sets lightness (darker when depleted)</li>
+  <li><strong>Voronoi mode</strong> = the whole body is colored by affect: valence = a channel (red for bad, green for good), arousal = b channel (blue for calm, yellow for aroused), energy = L lightness</li>
+</ul>
+
+<h3>Bird textures</h3>
+<p><strong>Feather mode</strong> = shingled feathers from the <code>bake_feathers.py</code> variant atlas, projected from the bird's rest pose so they stay fixed to the body while it animates (UVs unused), with bump relief and per-bird pattern offsets so birds sharing a variant are not identical. Beak and legs are left bare.</p>
+<p><strong>Voronoi mode</strong> = per-bird Voronoi tiles from <code>bake_atlas.py</code> (wrapped borders, tile origins packed into <code>instanceColor.gb</code>), applied using the UV map.</p>
+
+<h3>Bird Behavioral States</h3>
+<p>Behavioral state shown as optional colored Fresnel rim highlight.</p>
+
+<h3>Environment visualization</h3>
+<ul>
+  <li><strong>Wind particles</strong> = wind particles (3000, advected, building collision via voxel lookup, respawning at domain boundaries), toggleable from environmental UI panel</li>
+  <li><strong>Field slices</strong> = scalar field slices (horizontal/vertical, adjustable position/orientation, colored with a blue-green-red intensity map), toggleable from environmental UI panel</li>
+  <li><strong>Roads and point sources</strong> = simple geometric overlays for roads and environmental point sources</li>
+  <li><strong>Food field</strong> = heatmap overlays on forage sites (canvas texture, animated from keyframes)</li>
+  <li><strong>Sites</strong> = roosts and forage patches draped onto geometry via heightmaps, wireframe overlay</li>
+  <li><strong>Buildings</strong> = voxel boxes or detailed GLB model (toggle with B key, if detailed model is loaded)</li>
+  <li><strong>Sky</strong> = color derived from light level</li>
+</ul>
+
+<h3>Sound engine</h3>
+<p>Spatial audio via Tone.js. <code>BirdSound.init(D, THREE, Tone)</code> and <code>BirdSound.onFrame(f, followBird, fi)</code>. Soloist and background layers.</p>
+
+<h3>Controls</h3>
+<table>
+<tr><th>Key</th><th>Action</th></tr>
+<tr><td>WASD</td><td>translate camera (horizontal)</td></tr>
+<tr><td>Q / E</td><td>translate camera (down/up)</td></tr>
+<tr><td>P L ; '</td><td>camera pan/tilt (up/left/down/right)</td></tr>
+<tr><td>Space</td><td>play/pause</td></tr>
+<tr><td>[ / ]</td><td>step frame (backward/forward)</td></tr>
+<tr><td>F</td><td>follow nearest bird</td></tr>
+<tr><td>Esc</td><td>stop following bird</td></tr>
+<tr><td>B</td><td>toggle detailed buildings (if loaded)</td></tr>
+<tr><td>C</td><td>toggle between slow/fast camera translation setting</td></tr>
+<tr><td>Left shift</td><td>camera translation modifier (hold) using slow/fast camera as determined by C toggle</td></tr>
+<tr><td>Right shift</td><td>camera slow pan/tilt modifier (hold) </td></tr>
+<tr><td>Bottom bar</td><td>timeline scrub, speed +/− through different time multipliers</td></tr>
+<tr><td>Top-right</td><td>state rim toggle, fields panel, sound panel</td></tr>
+</table>
+
+<h3>HUD</h3>
+<p>Displays frame number, time-of-day, bird count, current follow bird, and camera position/orientation.</p>
+
+<!-- new section -->
+<h2 id="bird-sound">vis/bird_sound.js</h2>
+<p>Sound engine using Tone.js that maps simulation state to generative audio. Flock behavior and movement through environment drives rhythm and harmony. The currently followed bird narrates its sensory experience through melody.</p>
+
+<h3>Mapping system</h3>
+<ul>
+  <li><strong>Scale</strong> = 4 phases of day (dawn/day/dusk/night) mapped to four scales constructed by altering the 2nd and 6th scale degrees of Western heptatonic scale (melodic/harmonic major/minor).</li>
+  <li><strong>Harmony</strong> = alternate every 2 bars between quartal/quintal voicings. Each chord is assembled from two quartal/quintal triads constructed by skipping intervening scale degrees (2 or 3, respectively)</li>
+  <li><strong>Chord root</strong> = driven by pollution/noise levels at the global flock centroid</li>
+  <li><strong>Gap between triads</strong> = interval separating quartal/quintal triads determined by signed wind alignment with the flock centroid heading, weighted by normalized wind magnitude</li>
+  <li><strong>Rhythm A (lower triad)</strong> = mode of flock behavioral state mapped to per-state Euclidean rhythm pattern (N steps, k onsets)</li>
+  <li><strong>Rhythm B (upper triad)</strong> = followed bird's behavioral state mapped to different per-state Euclidean k onsets (uses N steps from rhythm A)</li>
+  <li><strong>Soloist words melody</strong> = the followed bird reports one environmental field every 2 bars using a field-specific melodic motif (pollution, noise, wind, temperature). Selection probability increases with field strength, with a small nonzero baseline probability for every field</li>
+  <li><strong>Soloist words pitch</strong> = the followed bird's words pitch reflects the intensity of the field</li>
+  <li><strong>Soloist silence</strong> = the followed bird is silent while in the ROOST behavioral state</li>
+</ul>
+
+<h3>UI</h3>
+<ul>
+  <li>Sound toggle, sample/synth toggle, info panel with live readout of current scale, chords, rhythms, and soloist word. </li>
+  <li>SVG rhythm Toussaint necklace visualization shows the Euclidean pattern in real time with soloist/flock pitches marked.</li>
+</ul>
+
+<h3>Audio files</h3>
+<table>
+<tr><th>Layer</th><th>Source</th><th>Role</th></tr>
+<tr><td>Background lo</td><td><code>background_lo.wav</code></td><td>used for the lower triad</td></tr>
+<tr><td>Background hi</td><td><code>background_hi.wav</code></td><td>used for the upper triad</td></tr>
+<tr><td>Soloist</td><td><code>soloist.wav</code></td><td>used for the soloist voice</td></tr>
+</table>
+<p>Audio samples are embedded as base64 by <code>export_web.py</code> at build time.</p> 
+
+<h3>Synthesis</h3>
+<p> Three polyphonic voices: a sine-wave synth for the followed bird, a sine-wave synth for the lower flock voice, and a triangle-wave synth for the upper flock voice. Each uses a short attack and decaying envelope, with the followed (soloist) bird having a longer decay/release than the flock voices.</p> 
+
+<h3>Audio chain</h3>
+<p>All voices pass through a shared reverb and a master limiter before reaching the audio output. The reverb provides a common acoustic space, while the limiter prevents summed voices from producing excessive peaks. When samples are enabled, the sampled voices are layered with synthesized voices heavily attenuated as reinforcement.</p>
+
+<!-- new section -->
+<h2 id="gltf-loader">vis/GLTFLoader.js</h2>
+<p>Standalone glTF 2.0 loader from Three.js, used to load the 3D bird model (<code>.glb</code>) for instanced rendering in the viewer. Unmodified from three.js r128 (<code>examples/js/loaders/GLTFLoader.js</code>), MIT license.</p>
+
+</body>
+</html>
